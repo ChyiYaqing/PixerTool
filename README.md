@@ -402,9 +402,17 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP
 ```
 
 If both commands work, reserve the frame's IP address on the router and use the
-upload command in the scheduler. Repeat the check after a normal restart and
-after the frame has been idle to confirm it reconnects and accepts unattended
-uploads. LAN upload and wake behavior depend on the frame firmware.
+upload command in the scheduler.
+
+On stock firmware (`GBT_170206-1_7.8A`), a router restart or an ordinary frame
+restart resets the MCU directly into Wi-Fi client mode; after that, the frame
+rejoins the router and accepts TCP connections on port 6000, but closes every
+connection immediately with no reply (so `--discover`, `--status`, and uploads
+all fail). The firmware only sets its internal receive-ready flag when a
+connection is accepted in hotspot mode and leaves that flag set across the
+in-place switch performed by `--setup-wifi`. To recover, hold the power button
+for 15 seconds to factory-reset the frame into its hotspot, join the hotspot,
+and run `--setup-wifi` again.
 
 To keep a scheduled job from draining a frame that needs charging, add a
 battery threshold. The upload is then skipped, with exit status 1, when the
@@ -458,6 +466,7 @@ error: cannot reach Pixer at 192.168.1.1:6000: no response within 5 seconds.
 | `a different network from 192.168.1.1` | Not joined to the frame's Wi-Fi. |
 | `on the same network ... probably asleep` | Right network; wake the frame with one short press. |
 | `nothing is listening on port 6000` | A device answered — usually a home router that also uses `192.168.1.1`. |
+| `Pixer closed the connection after #TEST#` | On stock LAN firmware (`GBT_170206-1_7.8A`), a router or frame restart leaves port 6000 closing every connection immediately. Hold the power button for 15 seconds to factory-reset into hotspot mode, then re-run `--setup-wifi`. |
 | `connection to Pixer was lost after sending N of M bytes` | The link dropped mid-image; the frame keeps its previous picture. Upload again. |
 | `did not acknowledge completion` | All bytes arrived; the panel may still be refreshing. Look at it before retrying. |
 
@@ -488,7 +497,10 @@ GitHub needs to reach the home network.
 - Hold 15 seconds — factory reset
 - The restart-pin shipped with the frame drives its pinhole reset
 
-Use `--setup-wifi` to change the frame's Wi-Fi settings.
+Use `--setup-wifi` to change the frame's Wi-Fi settings. After a router restart
+or an ordinary restart on `GBT_170206-1_7.8A`, a 5-second restart will not
+restore LAN uploads — use the 15-second factory reset and run `--setup-wifi`
+again.
 
 ## Scope and legal note
 

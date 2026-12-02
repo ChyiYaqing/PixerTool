@@ -32,6 +32,12 @@ BAR_WIDTH = 28
 REDRAW_INTERVAL = 0.1
 MEGABYTE = 1024 * 1024
 WIFI_HINT = 'Join the frame\'s own Wi-Fi network (for example "Pixer 0939"), then retry.'
+STA_CLOSED_HINT = (
+    "After a router or frame restart, stock firmware (such as GBT_170206-1_7.8A) "
+    "accepts LAN connections on port 6000 and closes them immediately. Hold the "
+    "power button for 15 seconds to factory-reset into hotspot mode, then re-run "
+    "--setup-wifi."
+)
 LANDSCAPE_SIZE = (1872, 1404)
 PORTRAIT_SIZE = (1404, 1872)
 ACK_SIZE = 6
@@ -537,7 +543,7 @@ def discard_reply(sock: socket.socket, window: float) -> None:
         pass
 
 
-def query(sock: socket.socket, command: bytes, timeout: float) -> str:
+def query(sock: socket.socket, command: bytes, timeout: float, closed_hint: str = "") -> str:
     name = command.decode("ascii")
     try:
         sock.sendall(command)
@@ -547,7 +553,10 @@ def query(sock: socket.socket, command: bytes, timeout: float) -> str:
     except OSError as exc:
         raise PixerError(f"the connection to Pixer failed during {name}: {exc}") from exc
     if not reply:
-        raise PixerError(f"Pixer closed the connection after {name}")
+        message = f"Pixer closed the connection after {name}"
+        if closed_hint:
+            message = f"{message}.\n  {closed_hint}"
+        raise PixerError(message)
     return printable(reply)
 
 
@@ -559,8 +568,9 @@ def battery_percent(text: str) -> str:
 
 def read_status(host: str, port: int, timeout: float = PROBE_TIMEOUT) -> dict[str, str]:
     """Query firmware versions and battery, as MainActivityV2.checkPixer does."""
+    closed_hint = "" if host == DEFAULT_HOST else STA_CLOSED_HINT
     with connect_to_pixer(host, port, timeout) as sock:
-        greeting = query(sock, b"#TEST#", timeout)
+        greeting = query(sock, b"#TEST#", timeout, closed_hint=closed_hint)
         if greeting == STATUS_GREETING:
             ble = query(sock, b"bleVersion", timeout)
         elif greeting.startswith(STATUS_GREETING):
@@ -726,7 +736,10 @@ def upload_payload(
                 except socket.timeout:
                     continue
                 if not chunk:
-                    raise PixerError("Pixer closed the connection before acknowledging")
+                    message = "Pixer closed the connection before acknowledging"
+                    if host != DEFAULT_HOST:
+                        message = f"{message}.\n  {STA_CLOSED_HINT}"
+                    raise PixerError(message)
                 acknowledgement.extend(chunk)
             return bytes(acknowledgement)
     except PixerError:
@@ -734,10 +747,13 @@ def upload_payload(
     except OSError as exc:
         percent = (sent * 100) // len(payload) if payload else 0
         network = "its Wi-Fi" if host == DEFAULT_HOST else "a network that can reach it"
+        advice = f"Keep the frame powered and stay on {network}, then upload again."
+        if host != DEFAULT_HOST and isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            advice = f"{advice}\n  {STA_CLOSED_HINT}"
         raise PixerError(
             f"the connection to Pixer was lost after sending {sent} of "
             f"{len(payload)} bytes ({percent}%): {exc}\n"
-            f"  Keep the frame powered and stay on {network}, then upload again."
+            f"  {advice}"
         ) from exc
     finally:
         progress.close()
@@ -845,7 +861,7 @@ def main(argv: list[str] | None = None) -> int:
             if not found:
                 raise PixerError(
                     f"no Pixer frame answered on {network}. Wake the frame with one "
-                    "short press and try again."
+                    f"short press and try again.\n  {STA_CLOSED_HINT}"
                 )
             for host in found:
                 print(f"Found Pixer at {host}")

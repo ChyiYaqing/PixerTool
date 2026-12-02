@@ -584,6 +584,27 @@ class StatusTests(unittest.TestCase):
         with self.assertRaisesRegex(pixer_upload.PixerError, "did not answer mcuVersion"):
             pixer_upload.read_status("192.168.1.1", 6000)
 
+    def test_lan_immediate_close_after_test_points_to_factory_reset(self):
+        self.frame({b"#TEST#": [b""]})
+
+        with self.assertRaises(pixer_upload.PixerError) as caught:
+            pixer_upload.read_status("10.1.7.102", 6000)
+
+        message = str(caught.exception)
+        self.assertIn("closed the connection after #TEST#", message)
+        self.assertIn("15 seconds", message)
+        self.assertIn("--setup-wifi", message)
+
+    def test_hotspot_immediate_close_after_test_omits_lan_reset_hint(self):
+        self.frame({b"#TEST#": [b""]})
+
+        with self.assertRaises(pixer_upload.PixerError) as caught:
+            pixer_upload.read_status("192.168.1.1", 6000)
+
+        message = str(caught.exception)
+        self.assertIn("closed the connection after #TEST#", message)
+        self.assertNotIn("factory-reset", message)
+
     def test_cli_prints_the_status_for_any_host(self):
         self.frame(self.DIRECT)
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -716,6 +737,7 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(pixer_upload.main(["--discover", "10.1.7.0/24"]), 1)
 
         self.assertIn("short press", err.getvalue())
+        self.assertIn("--setup-wifi", err.getvalue())
 
     def test_cli_rejects_a_malformed_network(self):
         with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
@@ -913,6 +935,22 @@ class TransferFailureTests(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("connection to Pixer was lost", message)
         self.assertIn("2097152 bytes", message)
+        self.assertIn("--setup-wifi", message)
+
+    def test_lan_close_before_ack_points_to_factory_reset(self):
+        sock = ScriptedSocket({b"#MOVE#d": [b""]})
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            connect.return_value.__enter__.return_value = sock
+            with self.assertRaises(pixer_upload.PixerError) as caught:
+                pixer_upload.upload_payload(
+                    b"\x11" * 16,
+                    "10.1.7.102",
+                    6000,
+                    progress_stream=io.StringIO(),
+                )
+        message = str(caught.exception)
+        self.assertIn("closed the connection before acknowledging", message)
+        self.assertIn("--setup-wifi", message)
 
 
 if __name__ == "__main__":
