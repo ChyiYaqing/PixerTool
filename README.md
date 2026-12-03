@@ -1,5 +1,7 @@
 # PixerTool
 
+English | [中文](README_CN.md)
+
 Upload a photo from macOS or Linux straight to a **G+ Pixer** e-ink photo frame,
 without the discontinued mobile app.
 

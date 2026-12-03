@@ -1,0 +1,337 @@
+# PixerTool
+
+[English](README.md) | 中文
+
+无需已下架的手机 App，直接从 macOS 或 Linux 向 **G+ Pixer** 电子墨水相框上传照片。
+
+Pixer 官方 App 已从应用商店下架，导致设备无法再接收新图片。PixerTool 基于最后发布的官方 APK 还原了相框的本地上传协议，并用单个无第三方依赖的 Python 脚本重新实现。
+
+```bash
+python3 pixer_upload.py photo.jpg
+```
+
+<p align="center">
+  <img src="misc/images/pixer-hello.jpg" width="620"
+       alt="一台 G+ Pixer 电子墨水相框正在显示由 PixerTool 上传的图片">
+</p>
+
+## 设备规格
+
+| | |
+| --- | --- |
+| 型号 | G+ Pixer（`com.gigazone.main.pixer`，App 名「Pixer!」） |
+| 屏幕 | 7.8 英寸，1872 × 1404，16 级灰度 |
+| Wi-Fi | 802.11 b/g/n，1T1R |
+| 电池 | 锂电池 8000 mAh |
+| 发售地区 | 中国大陆 / 美国 / 日本 / 俄罗斯 / 中国台湾 |
+
+单张图片的传输负载为 1,314,144 字节。相框的单流 802.11n 无线实测速率约为 0.3 MB/s，因此单次上传大约需要 4 秒。相框收齐数据后会立即回复确认，随后再刷新屏幕。
+
+## 工作原理
+
+直连模式下，相框在 `192.168.1.1:6000` 上运行明文 TCP 服务。图片以 1872 × 1404（或 1404 × 1872）的 16 级灰度缓冲发送，每字节打包两个像素，前面附带一段简短的 ASCII 头部：
+
+```text
+#file#000801314144imagebin<1314144 bytes><#MOVE#d>
+```
+
+默认情况下，图片转换会逐字节复刻原版 App 的处理流程：整数版 Rec. 601 灰度转换、除数为 17 的单行误差扩散抖动，以及 Java 风格的向零截断整数除法。这些步骤在此均实现逐字节一致，并由单元测试锁定。
+
+完整的线缆协议格式见 [PROTOCOL.md](PROTOCOL.md)。
+
+## 整体架构
+
+<p align="center">
+  <img src="misc/images/architecture.png" width="900"
+       alt="整体架构：树莓派运行 pixer_web.py、每日英语/GitHub Trending/Hacker News 定时任务以及通过 TCP 6000 端口向相框传图的 pixer_upload.py；Mac mini 提供 Ollama 与访问 GitHub/Hacker News 的 HTTPS 代理">
+</p>
+
+只有 `pixer_upload.py` 直接与相框通信，其余组件都只负责生成图片再交给它上传。单独使用时，它在任意 Mac 或 Linux 电脑上都能运行。上图是一套配合常开小主机（这里用树莓派 3B+）的部署方案：
+
+- `pixer_web.py` 开机自启，同一 Wi-Fi 下的手机随时可以往相框发照片。
+- cron 在 07:30 渲染[每日英语卡片](#每日英语卡片)（条件满足时优先使用[从昨晚的新闻学英语](#从昨晚的新闻学英语)），08:40 准备 [GitHub Trending](#轮播-github-trending) 卡片，并在 09:00 至 18:50 间每 10 分钟轮播下一张；18:40 准备 [Hacker News](#晚间轮播-hacker-news) 卡片，并在 19:00 至 22:30 间每 30 分钟轮播下一张。所有卡片均通过无头 Chromium 将 HTML 渲染为 1872 × 1404 的 PNG。
+- Trending 和 Hacker News 卡片需要联网（此处经由 HTTPS 代理访问）并调用 Ollama 总结项目 README 或评论区，这两项服务都运行在 Mac mini 上。
+- 树莓派上每次上传都会获取 `/tmp` 下的同一个锁文件，确保手机传图与定时卡片不会同时发往相框。
+
+架构图源文件位于 `misc/images/architecture.drawio`。在 [draw.io](https://www.drawio.com) 中编辑后，可用以下命令导出 PNG：
+
+```bash
+/Applications/draw.io.app/Contents/MacOS/draw.io -x -f png -s 2 -b 24 \
+  -o misc/images/architecture.png misc/images/architecture.drawio
+```
+
+## 环境要求
+
+- Python 3.9 及以上版本（无需安装第三方包）
+- `PATH` 中可用的 `ffmpeg` 和 `ffprobe` —— macOS 可执行 `brew install ffmpeg`
+- 已连接至 Pixer 自带热点（例如 `Pixer 0939`），或处于可访问已配网相框的局域网内
+
+## 使用方式
+
+短按一次相框电源键将其唤醒，连上它的 Wi-Fi 热点后，先测试上传端口是否可达：
+
+```bash
+python3 pixer_upload.py --probe
+```
+
+仅转换图片而不连接相框，并将转换结果保存下来便于检查：
+
+```bash
+python3 pixer_upload.py photo.jpg --dry-run --output-bin photo.imagebin
+```
+
+正式上传图片：
+
+```bash
+python3 pixer_upload.py photo.jpg
+```
+
+### 选择抖动算法
+
+屏幕只支持 16 级灰度，因此每张图片都会被量化到 16 级灰度。默认值 `app` 逐字节复刻原版 App 的灰度转换与单行误差扩散抖动。此外还提供三种可选算法：
+
+| `--dither` | 特点 |
+| --- | --- |
+| `app` | 与原版 App 输出完全一致。 |
+| `floyd-steinberg` | 二维误差扩散；适合照片，渐变最平滑。 |
+| `atkinson` | 舍弃四分之一误差；大面积色块更干净、对比度更高，代价是损失部分暗部与高光细节。 |
+| `none` | 直接四舍五入到最近的灰度级；适合线条画和纯文字。 |
+
+```bash
+python3 pixer_upload.py photo.jpg --dither floyd-steinberg
+```
+
+后三种算法会将纯白准确识别为纯白。原版 App 的灰度步骤会把纯白算成 254；原版自带的抖动会吸收这个误差，但 Floyd–Steinberg 会因此把纯白背景抖出零星灰点，所以后三种算法改用四舍五入的灰度转换。
+
+如果想直接在屏幕上对比效果，可以生成并推送测试卡：上部按顺序展示 16 级灰度，中部展示所选抖动算法渲染的平滑渐变，下部为 1 到 4 像素宽的黑白条纹：
+
+```bash
+python3 misc/make_test_card.py card.pgm
+python3 pixer_upload.py card.pgm --dither atkinson
+```
+
+### 在局域网中发现相框
+
+```bash
+python3 pixer_upload.py --discover
+```
+
+该命令会尝试连接 `/24` 网段内每个地址的 6000 端口，并列出对 `#TEST#` 问候回复 `Hello PC!` 的主机。监听该端口的其他服务同样会收到 `#TEST#`，因此请仅在你有权探测的网络中运行。扫描一个 `/24` 网段约需 4 秒。
+
+默认扫描本机默认路由所在网卡的 `/24` 网段（若无默认路由，则回退到相框热点的网段）。如需扫描其他网段可直接指定，例如 `--discover 10.1.0.0/22`。休眠中的相框不会响应探测，扫描前请先短按一次电源键唤醒。
+
+### 读取电量与固件版本
+
+```bash
+python3 pixer_upload.py --status
+```
+
+用于查询电池电量以及 BLE、显示控制器和 MCU 的固件版本。既可在相框热点下使用，也可加上 `--host FRAME_IP` 在局域网中查询。该操作完全只读。
+
+```text
+Pixer at 10.1.7.102:6000
+  Battery: 100%
+  BLE firmware: GBT_BLE_v.A.14
+  Display firmware: GBT_v.A.35
+  MCU firmware: GBT_170206-1_7.8A
+```
+
+### 从手机直接发照片
+
+`pixer_web.py` 会启动一个轻量网页，同一局域网下的任意手机打开即可直接向相框发照片，无需安装任何 App，图片转换和上传均由运行该服务的电脑完成。
+
+```bash
+python3 pixer_web.py
+```
+
+```text
+Scanning 10.1.7.0/24 for a Pixer frame...
+Sending photos to the Pixer frame at 10.1.7.102:6000
+On a phone on the same network, open http://10.1.7.49:8000
+Press Ctrl-C to stop.
+```
+
+不传 `--host` 时，它会用与 `--discover` 相同的扫描方式自动查找相框；若找不到或找到多台则会退出。`--web-port` 可修改网页端口（默认 8000）。网页支持最大 50 MB 的 JPEG 和 PNG 照片，会根据照片比例自动选择横屏或竖屏（遵守手机照片的 EXIF 旋转标记），支持 `cover` 和 `contain` 两种适配模式，且一次仅发送一张照片。`--min-battery PERCENT` 会在每次传图前检查电量，低于阈值则拒绝上传，行为与命令行一致。
+
+只要是同一用户、使用相同的 `--host` 和 `--port`，网页端与 `pixer_upload.py` 会共用 `/tmp` 下的锁文件，不会并发冲突：有上传正在进行时，网页会提示手机稍后再试，而 `pixer_upload.py` 最多等待 5 分钟。
+
+网页还提供 `/shown.png` 链接，用来查看最近一次相框确认收到的画面（经过抖动后的 16 级灰度实际显示效果）。无论来自网页还是 `pixer_upload.py`（包括同一用户跑的 cron 定时卡片），每次上传成功后都会把画面保存到 `~/.cache/pixer/shown.png`。其他程序或其他用户的上传不会更新它，且默认按“每用户一台相框”处理。
+
+能打开这个网页的人就拥有更改画面以及查看当前画面的权限（包括通知卡片），这与能直接访问相框 6000 端口的权限等同，请仅在可信局域网内运行。macOS 可能会弹出防火墙询问是否允许 Python 接收传入连接，需点击允许，否则手机无法访问网页。
+
+### 每日英语卡片
+
+`misc/daily_english.py` 可以把影视字幕台词做成学习卡片：大字展示原句、标注一个词或短语的中文释义并附上出处。卡片通过无头 Google Chrome 渲染，再交由 `pixer_upload.py` 上传。
+
+```bash
+python3 misc/daily_english.py card misc/english/example.json -o /tmp/english.png &&
+  python3 pixer_upload.py /tmp/english.png --host 10.1.7.102 --min-battery 20
+```
+
+词库（pool）是一个 JSON 文件，包含 `source` 和一组卡片，每张卡片含 `quote`、`term` 及中文释义 `cn`，格式可参考 `misc/english/example.json`。建议单实例顺序运行：同一天内重复执行会渲染出同一张卡片，上传失败直接重试即可，而且整套词库展示完一轮前不会重复。展示记录保存在 `~/.pixer_english_state.json`，可通过 `--state` 修改路径。
+
+`card` 命令支持同时传入多个词库混合轮播，每张卡片都会显示各自所属词库的出处；如果同一句子出现在两个词库中则会报错。仓库内置了四个职场英语词库（会议、代码评审、进度与延期、邮件与 Slack）：
+
+```bash
+python3 misc/daily_english.py card misc/english/my-show.json misc/english/work-*.json -o /tmp/english.png
+```
+
+如果要自己整理词库，可以先从字幕文件中筛选候选台词，再手动挑选值得学习的句子并补充释义：
+
+```bash
+python3 misc/daily_english.py extract episode.srt
+```
+
+每行输出为“命中的词 + 制表符 + 句子”。由于自建词库引用了影视台词，建议仅留本地：Git 默认忽略 `misc/english/*.json`，仅保留示例文件和项目自带的 `work-*.json`。
+
+### 轮播 GitHub Trending
+
+`misc/github_trending.py` 会把当天 [GitHub Trending](https://github.com/trending) 前十个项目制作成卡片轮播展示。脚本会把每个项目的 README 发给 [Ollama](https://ollama.com) 生成一句话中文总结和两三条要点。`prepare` 负责把当天卡片渲染到目录中，`next` 负责输出下一张卡片路径并循环轮转：
+
+```bash
+python3 misc/github_trending.py prepare ~/trending --ollama http://10.1.7.106:11434
+python3 pixer_upload.py "$(python3 misc/github_trending.py next ~/trending)" \
+  --host 10.1.7.102 --min-battery 20
+```
+
+默认模型为 `gemma4:12b`，可用 `--model` 指定其他模型。如果某个项目的 README 读取或总结失败，会回退显示项目原本的 GitHub 简介；如果整个 `prepare` 失败，则会保留前一天的卡片。GitHub 没有官方 Trending API，脚本直接解析网页，若页面改版则 `prepare` 会报错退出。网络请求遵守系统代理环境变量：如果访问 GitHub 需要代理，请只设置 `HTTPS_PROXY`，或把 Ollama 主机加入 `NO_PROXY`，避免把 README 发往 Ollama 时绕行代理。
+
+### 晚间轮播 Hacker News
+
+`misc/hacker_news.py` 以同样的方式处理 [Hacker News](https://news.ycombinator.com)。`prepare` 会按分数从高到低拉取首页 30 条帖子，将每条帖子和前几条热门评论交给 Ollama，生成中文标题、事件概述和两三条评论区观点。脚本会保留前 8 条与软件、硬件或科学相关的条目，跳过其余主题以及评论过少或总结失败的条目：
+
+```bash
+python3 misc/hacker_news.py prepare ~/hn --ollama http://10.1.7.106:11434
+python3 pixer_upload.py "$(python3 misc/hacker_news.py next ~/hn)" \
+  --host 10.1.7.102 --min-battery 20
+```
+
+数据来自官方 [Hacker News API](https://github.com/HackerNews/API)，无需账号。在树莓派上 `prepare` 耗时约几分钟（树莓派上请附加 `--chrome /usr/bin/chromium`）；如果没有任何条目成功总结，会保留上一批卡片。代理配置建议同上。
+
+### 从昨晚的新闻学英语
+
+`misc/news_english.py` 读取 `hacker_news.py prepare` 生成的 `cards.json`，让 Ollama 挑出其中一条新闻，生成一句职场同事可能会说的话，包含中文场景说明、英文原句、中文含义和一个值得记住的短语，并按每日英语卡片的样式渲染。如果卡片不是昨晚生成的，或没有合适的话题，它会以状态码 1 退出，方便回退展示常规的每日英语卡片：
+
+```bash
+{ python3 misc/news_english.py ~/hn/cards.json -o /tmp/english.png --ollama http://10.1.7.106:11434 ||
+  python3 misc/daily_english.py card misc/english/work-*.json -o /tmp/english.png; } &&
+  python3 pixer_upload.py /tmp/english.png --host 10.1.7.102 --min-battery 20
+```
+
+在树莓派上请为两条命令都加上 `--chrome /usr/bin/chromium`。由于句子基于昨晚的新闻摘要生成，如果摘要本身有偏差，生成的句子也可能受到影响。
+
+### 显示新邮件与 GitHub 通知
+
+`misc/inbox_board.py` 可以将未读的 Gmail、GitHub 和 Mattermost 通知汇总成一张卡片，临时替代下一轮轮播卡片。`poll` 负责拉取通知并在有新内容时渲染卡片；`take` 输出待展示卡片的路径，无新通知时以状态码 1 退出从而继续正常轮播；`done` 在上传成功后撤下卡片，在此之前每次 `take` 都会继续提供该卡片，确保跳过或失败的上传不会漏掉提醒：
+
+```bash
+python3 misc/inbox_board.py poll ~/inbox --ollama http://10.1.7.106:11434
+card=$(python3 misc/inbox_board.py take ~/inbox || python3 misc/github_trending.py next ~/trending) &&
+  python3 pixer_upload.py "$card" --host 10.1.7.102 --min-battery 20 &&
+  python3 misc/inbox_board.py done ~/inbox "$card"
+```
+
+当 `$card` 不是通知卡片时，`done` 什么也不会做。如果用 `grep` 过滤上传进度日志，请把 `done` 和上传命令一起放进花括号里（如 `{ upload && done; } 2>&1 | grep -v ...`），否则管道后面的 `&&` 判断的是 `grep` 的退出状态而非上传结果。
+
+凭据文件放在 `~/.config/pixer` 中，并限制仅本人可读（`chmod 600`）；未配置凭据文件的数据源会自动跳过：
+
+- `gmail`：第一行填邮箱地址，第二行填 Google [应用专用密码](https://myaccount.google.com/apppasswords)。脚本通过 IMAP 读取主收件箱（Primary）最近两天的未读邮件，并保持未读状态。若 993 端口被封锁，可设置支持 `CONNECT` 的 HTTP 代理 `HTTPS_PROXY`，IMAP 会与 GitHub 请求一样走代理连接。
+- `github-token`：仅勾选 `notifications` 权限的 Classic Personal Access Token（Fine-grained token 无法读取通知）。
+- `mattermost`：第一行填服务器 URL，第二行填 [Personal Access Token](https://docs.mattermost.com/developer/personal-access-tokens.html)。卡片会展示最近两天的未读私信、群聊消息，以及频道中提及你用户名、`@channel` 或 `@all` 的未读帖子。每条消息直接截取原文开头而不经模型总结，消息内容不会发给 Ollama。设置 `HTTPS_PROXY` 时请求会走代理。未读状态按频道判定：仅在 Threads 视图里点开过的回复仍会留在卡片上，直到你打开对应频道；而打开频道后，其中的 thread 提及也会被视为已读。
+
+卡片会为每个发件人显示一行由 Ollama 生成的中文摘要。如果邮件标题或正文包含验证码、密码、银行或金额等敏感词，卡片只会显示发件人与提示，该邮件绝不会发给模型（该检测基于关键词列表，可能漏掉未标明为验证码的数字）。超过 1 MB 的邮件不会下载正文，仅根据标题判断。GitHub 通知最多读取前 50 条，若未读数超出，已读条目可能暂时留在卡片上。磁盘上只保存发件人和卡片上的一行摘要，邮件原文不会落盘或写入日志。在手机上已读的条目会在下次 `poll` 时从卡片移除。
+
+### 接入现有 Wi-Fi 网络
+
+先连接相框自带的 Wi-Fi 热点，再执行一次配网命令：
+
+```bash
+python3 pixer_upload.py --setup-wifi Home-WiFi
+```
+
+请使用 2.4 GHz、WPA2-Personal 加密的 Wi-Fi 网络。命令会以不回显的方式提示输入密码，并通过相框热点明文发送给相框。原厂直连固件即使周围有 Wi-Fi 也可能返回空的扫描列表，因此脚本直接使用你指定的 SSID。配网切换过程中相框热点可能会断开。
+
+收到确认回执表示相框已接收配置。切回目标 Wi-Fi 后运行 `--discover` 确认相框已入网并查出它的 IP 地址（路由器客户端列表中也会显示）。之后在运行定时任务的电脑上测试 TCP 连通性并试传一张照片：
+
+```bash
+python3 pixer_upload.py --probe --host FRAME_IP
+python3 pixer_upload.py photo.jpg --host FRAME_IP
+```
+
+两条命令都正常后，建议在路由器上为相框绑定静态 IP，并在定时任务中使用该地址。
+
+**原厂固件重启注意事项**：在原厂固件（`GBT_170206-1_7.8A`）上，一旦路由器重启或电子屏经历普通冷重启，MCU 会直接以 Wi-Fi 客户端模式重新启动；此后电子屏虽然能重新连上路由器并在 6000 端口接受 TCP 连接，但会在建连后**立刻关闭连接且不返回任何数据**（导致 `--discover`、`--status` 和传图全部失败）。原因在于固件仅在热点模式下接受连接时才置位内部的接收就绪标志，而 `--setup-wifi` 的热切换恰好把该标志保留在了内存中。遇到此情况时，请**长按电源键 15 秒恢复出厂设置**回到相框自带热点，连接热点后重新执行一次 `--setup-wifi` 即可恢复。
+
+为防止定时任务把需要充电的相框耗尽电量，可以加上电量阈值参数；电量低于指定百分比时上传会被跳过并返回退出码 1：
+
+```bash
+python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
+```
+
+### 命令行选项
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--orientation {auto,landscape,portrait}` | `auto` | 为 `auto` 时按原图宽高比自动选择横屏或竖屏。 |
+| `--fit {cover,contain}` | `cover` | `cover` 裁剪铺满屏幕；`contain` 留白完整显示原图。 |
+| `--dither {app,floyd-steinberg,atkinson,none}` | `app` | 16 级灰度抖动算法，详见[选择抖动算法](#选择抖动算法)。 |
+| `--host` / `--port` | `192.168.1.1` / `6000` | 相框地址与端口，默认适用于热点直连模式。 |
+| `--output-bin PATH` | — | 将打包后的 `imagebin` 数据保存到文件。 |
+| `--dry-run` | 关闭 | 仅转换图片，不连接相框。 |
+| `--min-battery PERCENT` | 关闭 | 上传前读取电量，低于 `PERCENT` 则跳过上传。 |
+| `--probe` | 关闭 | 仅检测 TCP 上传端口连通性后退出。 |
+| `--status` | 关闭 | 读取电量及各固件版本后退出。 |
+| `--discover [NETWORK]` | 关闭 | 在指定网段（默认本机 `/24`）扫描相框后退出。 |
+| `--setup-wifi SSID` | 关闭 | 在相框热点下为相框配置要加入的 WPA2 Wi-Fi。 |
+
+上传前脚本会先检查相框是否有响应，连错 Wi-Fi 时几秒内就会失败，不会白白做完图片转换。传输过程中会在同一行刷新进度条，等待相框确认刷屏期间也会实时计时：
+
+![PixerTool 上传图片演示](misc/images/upload-demo.gif)
+
+上传器最多等待 3 分钟接收完成回执（实际通常在最后一个字节发出后一两秒内就会返回）。回执出现前请保持相框供电和网络连接稳定。输出被重定向到文件或管道时，进度会自动降级为每 10% 打印一行纯文本。
+
+## 故障排查
+
+报错信息会直接指出最可能的原因，而不是只抛原始 socket 错误。例如电脑还连在日常网络中时：
+
+```text
+error: cannot reach Pixer at 192.168.1.1:6000: no response within 5 seconds.
+  This computer is at 10.1.7.18, a different network from 192.168.1.1. Join the
+  frame's own Wi-Fi network (for example "Pixer 0939"), then retry.
+```
+
+| 报错关键词 | 含义与处理 |
+| --- | --- |
+| `a different network from 192.168.1.1` | 当前未连接相框自带的 Wi-Fi 热点。 |
+| `on the same network ... probably asleep` | 网络正确，但相框大概率在休眠；短按一次电源键唤醒后重试。 |
+| `nothing is listening on port 6000` | 地址可达但 6000 端口未开放——通常是家用路由器也占用了 `192.168.1.1`。 |
+| `Pixer closed the connection after #TEST#` | 原厂固件（`GBT_170206-1_7.8A`）在路由器或相框重启后，局域网 6000 端口会建连即断。长按电源键 15 秒恢复出厂进热点模式，再重跑 `--setup-wifi`。 |
+| `connection to Pixer was lost after sending N of M bytes` | 传输中途断连，相框仍保留上一张图，重新上传即可。 |
+| `did not acknowledge completion` | 数据已全部发完，屏幕可能仍在刷新，请先看一眼屏幕再决定是否重试。 |
+
+## 测试
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+单元测试使用从反编译 App 中提取的基准值，锁定了灰度权重、抖动输出、4-bit 半字节打包顺序（含竖屏旋转）以及协议头部格式。
+
+GitHub Actions 会在每次 PR 和推送到 `main` 时，在 Python 3.9 和 3.13 环境下（含 `ffmpeg`）运行全部测试，也可以在 Actions 页面手动触发。树莓派支持自动部署：cron 每 10 分钟执行一次 `misc/pixer-deploy.sh`，检查 `main` 是否有新提交且两个 CI 测试任务均通过；满足条件时快进拉取该提交并在本地再跑一遍测试，若本地测试失败则回退到上一个提交，若网页代码有变动则自动重启 `pixer_web.py`。日志写在 `~/pixer-deploy.log`，GitHub 侧无需访问家庭内网。
+
+## 卡死与恢复按键说明
+
+- **短按**：开机 / 唤醒
+- **长按 5 秒**：普通重启
+- **长按 15 秒**：恢复出厂设置
+- 附带顶针可用于戳机身的重置孔（pinhole reset）
+
+如需更换相框连接的 Wi-Fi，使用 `--setup-wifi`。在 `GBT_170206-1_7.8A` 固件上，遇到路由器重启或相框普通重启后局域网无法传图的情况，长按 5 秒重启无法恢复，请使用长按 15 秒恢复出厂并重新执行 `--setup-wifi`。
+
+## 范围与法律声明
+
+本项目是面向设备合法所有者的互操作性工具，基于已文档化的通信协议从零实现，仓库中不包含任何来自原版应用的反编译代码或专有代码。本项目与 Pixer 厂商无任何关联、背书或支持关系。
+
+## 许可证
+
+[MIT](LICENSE)
