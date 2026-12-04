@@ -168,7 +168,7 @@ If the path names `/sys/mcuimgN.bin`, it then records that slot in
 
 Because path and size are separate reads, each must arrive whole in its own
 `recv`. TCP does not promise that; a pause after the path makes it very likely,
-not certain. If they do, the MCU writes a file named after both, but still
+not certain. If both land in one `recv`, the MCU writes a file named after both, but still
 switches the boot slot from the first 11 characters of that name, to a slot
 it never wrote.
 
@@ -178,9 +178,10 @@ the answer is `1`, otherwise `/sys/mcuimg2.bin`. On `GBT_170206-1_7.8A`,
 version string instead and the app always writes `mcuimg2`. So the slot that
 runs cannot be read back, and `pixer_firmware.py` writes only the slot named
 with `--slot 2` or `--slot 3`. Writing the slot that is running could leave
-the frame with no good image if the write failed partway. On a frame that has
-never been patched, `mcuimg3` is the safe first choice, because the app never
-writes it there; after that, alternate. Like any restart on this firmware,
+the frame with no good image if the write failed partway. The running slot is
+the one written last, by either tool. On a frame this tool has never written
+to, or one the app updated last, that is `mcuimg2` (or the factory slot), so
+`mcuimg3` is safe; after a write by this tool, the other slot is. Like any restart on this firmware,
 the `reset` leaves LAN connections closing immediately. After installing, the
 frame needs the 15-second reset and `--setup-wifi` before it accepts uploads again.
 

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import importlib.util
 import socket
 import sys
@@ -93,22 +94,24 @@ class SlotTests(unittest.TestCase):
                 unittest.mock.patch.object(pixer_firmware.pixer, "frame_lock"), \
                 unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=80), \
                 unittest.mock.patch.object(pixer_firmware, "install") as install, \
-                unittest.mock.patch("sys.stdout"), unittest.mock.patch("sys.stderr"):
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                unittest.mock.patch("sys.stderr"):
             code = pixer_firmware.main(["pixer.bin", *args])
-        return code, install
+        return code, install, stdout.getvalue()
 
     def test_refuses_to_write_without_a_slot(self):
         for action in ("--install", "--restore"):
-            code, install = self.run_main(action)
+            code, install, _ = self.run_main(action)
             self.assertEqual(code, 1)
             install.assert_not_called()
 
     def test_writes_the_named_slot(self):
         stock = bytes(pixer_firmware.STOCK_SIZE)
-        for action, slot, image in (("--install", "2", b"patched"), ("--restore", "3", stock)):
-            code, install = self.run_main(action, "--slot", slot)
+        for action, slot, image, other in (("--install", "2", b"patched", "3"), ("--restore", "3", stock, "2")):
+            code, install, out = self.run_main(action, "--slot", slot)
             self.assertEqual(code, 0)
             self.assertEqual(install.call_args.args[:2], (image, f"/sys/mcuimg{slot}.bin"))
+            self.assertIn(f"Next time, use --slot {other},", out)
 
 
 if __name__ == "__main__":

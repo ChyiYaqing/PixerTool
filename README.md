@@ -191,9 +191,10 @@ python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP --slot 3
 ```
 
 `--slot` names the MCU slot to write. The frame boots whichever slot was
-written last and cannot report it, so write the one it is not running: `3` on
-a frame that has never been patched, then the other slot each time. The tool
-prints the slot to use next.
+written last and cannot report it, so write the one it is not running: `3` if
+this tool has never written to the frame, otherwise the slot it did not write
+last. The Pixer! app's own firmware updates write slot 2, so after one of
+those, use `3`. The tool prints the slot to use next.
 
 The frame restarts into the patched image, so it then needs the 15-second reset
 and `--setup-wifi` (see [Recovering a stuck frame](#recovering-a-stuck-frame)).
