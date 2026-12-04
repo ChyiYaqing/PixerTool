@@ -386,7 +386,7 @@ class Region(NamedTuple):
 # 1024 bytes, so a region must be whole blocks, and keeps 16-pixel columns.
 # The name waits in one RAM slot until the display task takes the first block.
 # The MCU has four block buffers, freed in order, so a fifth block cannot
-# arrive before then, and neither can the next upload's name.
+# arrive before then, nor can the next upload's name if this one completes.
 REGION_BLOCK = 1024
 REGION_MIN_BLOCKS = 5
 REGION_ALIGN = 16
@@ -990,6 +990,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.region:
                 region = panel_region(args.region, width, height)
                 payload = region_bytes(payload, region)
+                check_region(region, len(payload))
                 print(
                     f"Region {region.width}x{region.height} at {region.x},{region.y} "
                     f"of the panel, {len(payload)} bytes",
@@ -997,7 +998,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if args.output_bin:
                 args.output_bin.write_bytes(payload)
-                print(f"Saved imagebin: {args.output_bin}", flush=True)
+                print(f"Saved {'region' if region else 'imagebin'} data: {args.output_bin}", flush=True)
             if args.dry_run:
                 return 0
 
