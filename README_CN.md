@@ -173,6 +173,19 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 
 在 7.8 寸相框上实测：整屏 5.8 秒，时钟的一位数字（14 KB）2.9 秒，一条通知框（323 KB）3.6 秒，全程不闪屏（2026-12-04）。
 
+`examples/` 里有基于它的演示程序，需要 Pillow 和一个中文字体（树莓派上装 `fonts-noto-cjk`）。加上 `--preview out.png` 只画出第一帧、不发送。
+
+| 演示 | 内容 |
+| --- | --- |
+| `clock.py` | 大字时钟，每分钟只发送变化的数字 |
+| `dashboard.py` | 时钟加最新一条通知；任何脚本都可以用 `notify.py "标题" "正文"` 投递通知 |
+| `progress.py` | 分步填满的进度条，每一步只发送新增的那一段 |
+
+```sh
+python3 examples/dashboard.py --host FRAME_IP --firmware partial
+python3 examples/notify.py "构建完成" "main 上的 #42 已通过"   # 在另一个终端
+```
+
 ### 从手机直接发照片
 
 `pixer_web.py` 会启动一个轻量网页，同一局域网下的任意手机打开即可直接向相框发照片，无需安装任何 App，图片转换和上传均由运行该服务的电脑完成。

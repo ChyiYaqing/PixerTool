@@ -246,6 +246,21 @@ Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
 On a 7.8" frame, a full frame took 5.8 s, a clock digit (14 KB) 2.9 s, and a
 notification box (323 KB) 3.6 s, without a flash (2026-12-04).
 
+`examples/` holds demos built on it. They need Pillow and a Chinese font
+(`fonts-noto-cjk` on Raspberry Pi OS). Add `--preview out.png` to draw the
+first picture without sending it.
+
+| Demo | What it shows |
+| --- | --- |
+| `clock.py` | A large clock; each minute only the changed digits are sent |
+| `dashboard.py` | A clock with the latest notification; `notify.py "title" "body"` queues one from any script |
+| `progress.py` | A progress bar that fills in steps, each sending only its new part |
+
+```sh
+python3 examples/dashboard.py --host FRAME_IP --firmware partial
+python3 examples/notify.py "Build passed" "#42 on main"   # in another terminal
+```
+
 ### Send photos from a phone
 
 `pixer_web.py` serves a small page that anyone on the same network can open on
