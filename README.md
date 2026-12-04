@@ -187,8 +187,13 @@ MCU firmware from the Pixer! app (`res/raw/pixer.bin`) so the uploader can pick
 the waveform:
 
 ```bash
-python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP
+python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP --slot 3
 ```
+
+`--slot` names the MCU slot to write. The frame boots whichever slot was
+written last and cannot report it, so write the one it is not running: `3` on
+a frame that has never been patched, then the other slot each time. The tool
+prints the slot to use next.
 
 The frame restarts into the patched image, so it then needs the 15-second reset
 and `--setup-wifi` (see [Recovering a stuck frame](#recovering-a-stuck-frame)).
@@ -201,8 +206,8 @@ python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
 On a 7.8" frame, `--waveform 3` changes only the pixels that differ, with no
 white fill and no flash. Without the option, the frame behaves exactly as
 stock. Repeated flash-free updates can leave faint ghosting, so send an
-ordinary upload now and then to clean the panel. `--restore` puts the stock
-firmware back. [PROTOCOL.md](PROTOCOL.md#display-refresh) has the analysis.
+ordinary upload now and then to clean the panel. `--restore --slot N` puts the
+stock firmware back. [PROTOCOL.md](PROTOCOL.md#display-refresh) has the analysis.
 
 ### Send photos from a phone
 

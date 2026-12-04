@@ -85,5 +85,31 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(mcu.received["after"], b"reset")
 
 
+class SlotTests(unittest.TestCase):
+    def run_main(self, *args):
+        stock = bytes(pixer_firmware.STOCK_SIZE)
+        with unittest.mock.patch.object(Path, "read_bytes", return_value=stock), \
+                unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
+                unittest.mock.patch.object(pixer_firmware.pixer, "frame_lock"), \
+                unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=80), \
+                unittest.mock.patch.object(pixer_firmware, "install") as install, \
+                unittest.mock.patch("sys.stdout"), unittest.mock.patch("sys.stderr"):
+            code = pixer_firmware.main(["pixer.bin", *args])
+        return code, install
+
+    def test_refuses_to_write_without_a_slot(self):
+        for action in ("--install", "--restore"):
+            code, install = self.run_main(action)
+            self.assertEqual(code, 1)
+            install.assert_not_called()
+
+    def test_writes_the_named_slot(self):
+        stock = bytes(pixer_firmware.STOCK_SIZE)
+        for action, slot, image in (("--install", "2", b"patched"), ("--restore", "3", stock)):
+            code, install = self.run_main(action, "--slot", slot)
+            self.assertEqual(code, 0)
+            self.assertEqual(install.call_args.args[:2], (image, f"/sys/mcuimg{slot}.bin"))
+
+
 if __name__ == "__main__":
     unittest.main()

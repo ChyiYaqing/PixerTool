@@ -69,12 +69,10 @@ PATCHES = (
 
 # sendFile makes the slot it wrote the one the bootloader starts. The frame cannot
 # say which slot it runs: its mcuImage query is unreachable, because the "mcu"
-# prefix check for mcuVersion answers first. So the app always writes mcuimg2.
-# The first install goes to mcuimg3, which the app never writes on this firmware,
-# so it does not overwrite the running image. A second install, or a restore while
-# mcuimg2 runs, does overwrite it: restore first before installing a new patch.
-INSTALL_SLOT = "/sys/mcuimg3.bin"
-RESTORE_SLOT = "/sys/mcuimg2.bin"
+# prefix check for mcuVersion answers first. So the app always writes mcuimg2,
+# and the caller must name the slot that is not running: 3 on a frame that has
+# never been patched, then the other one each time.
+SLOTS = (2, 3)
 # The MCU reads the path and the size with two separate recv() calls. If they
 # arrive in one segment, it writes a file named "/sys/mcuimg2.bin110984" and then
 # boots the slot whose name matched the first 11 characters: a slot it never wrote.
@@ -133,6 +131,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=Path, help="write the patched image here")
     parser.add_argument("--install", action="store_true", help="install the patched image on the frame")
     parser.add_argument("--restore", action="store_true", help="install the stock image on the frame")
+    parser.add_argument(
+        "--slot",
+        type=int,
+        choices=SLOTS,
+        help="MCU slot to write with --install or --restore: the one the frame is not running",
+    )
     parser.add_argument("--host", default=pixer.DEFAULT_HOST)
     parser.add_argument("--port", type=pixer.tcp_port, default=pixer.DEFAULT_PORT)
     return parser
@@ -143,6 +147,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.install and args.restore:
             raise pixer.PixerError("choose --install or --restore, not both")
+        if (args.install or args.restore) and args.slot is None:
+            raise pixer.PixerError(
+                "--slot is required: name the slot the frame is not running "
+                "(3 if it has never been patched)"
+            )
         stock = args.stock.read_bytes()
         patched = patch(stock)
         if args.output:
@@ -150,13 +159,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Wrote {args.output} (sha256 {hashlib.sha256(patched).hexdigest()})")
         if not (args.install or args.restore):
             return 0
-        image, path = (stock, RESTORE_SLOT) if args.restore else (patched, INSTALL_SLOT)
+        image = stock if args.restore else patched
+        path = f"/sys/mcuimg{args.slot}.bin"
         with pixer.frame_lock(args.host, args.port, pixer.LOCK_WAIT):
             battery = pixer.read_battery(args.host, args.port)
             if battery < MIN_BATTERY:
                 raise pixer.PixerError(f"battery is {battery}%; charge the frame to {MIN_BATTERY}% first")
             install(image, path, args.host, args.port)
-        print(f"Wrote {path}; the frame is restarting into it.")
+        other = next(slot for slot in SLOTS if slot != args.slot)
+        print(f"Wrote {path}; the frame is restarting into it. Next time, use --slot {other}.")
         return 0
     except (OSError, pixer.PixerError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

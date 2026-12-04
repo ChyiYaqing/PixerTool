@@ -141,8 +141,10 @@ Pixer at 10.1.7.102:6000
 原厂固件每次上传都会先把整屏填白，再用会闪的波形重画，发送方无法改变。`pixer_firmware.py` 会给 Pixer! App 自带的主控固件（`res/raw/pixer.bin`）打补丁，让上传时可以选波形：
 
 ```bash
-python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP
+python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP --slot 3
 ```
+
+`--slot` 指定写入哪个主控固件槽。相框总是从最后写入的槽启动，而且无法查询当前是哪个槽，所以要写它没在运行的那个：从没打过补丁的相框写 `3`，以后每次换另一个槽。工具写完会提示下次该用哪个槽。
 
 相框会重启进入打过补丁的固件，之后需要按住电源键 15 秒恢复出厂，并重新执行 `--setup-wifi`（见[卡死与恢复按键说明](#卡死与恢复按键说明)）。完成后，上传时带上波形编号：
 
@@ -150,7 +152,7 @@ python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP
 python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
 ```
 
-在 7.8 寸相框上，`--waveform 3` 只改变有差异的像素，不填白，也不闪。不加这个选项时，相框的行为和原厂完全一样。连续多次不闪屏刷新可能留下淡淡的残影，隔一段时间普通上传一次即可清掉。`--restore` 可以装回原厂固件。分析过程见 [PROTOCOL.md](PROTOCOL.md#display-refresh)。
+在 7.8 寸相框上，`--waveform 3` 只改变有差异的像素，不填白，也不闪。不加这个选项时，相框的行为和原厂完全一样。连续多次不闪屏刷新可能留下淡淡的残影，隔一段时间普通上传一次即可清掉。`--restore --slot N` 可以装回原厂固件。分析过程见 [PROTOCOL.md](PROTOCOL.md#display-refresh)。
 
 ### 从手机直接发照片
 
