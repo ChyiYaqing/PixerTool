@@ -179,6 +179,37 @@ Pixer at 10.1.7.102:6000
   MCU firmware: GBT_170206-1_7.8A
 ```
 
+### Refresh without the flash
+
+Stock firmware fills the panel white and redraws it with a flashing waveform
+on every upload, whatever the sender asks for. `pixer_firmware.py` patches the
+MCU firmware from the Pixer! app (`res/raw/pixer.bin`) so the uploader can pick
+the waveform:
+
+```bash
+python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP --slot 3
+```
+
+`--slot` names the MCU slot to write. The frame boots whichever slot was
+written last, by this tool or by the Pixer! app, and cannot report it, so
+write the other one. On MCU firmware `GBT_170206-1_7.8A` the app always writes
+slot 2, so use `3` if this tool has never written to the frame. The tool prints
+the slot to use next.
+
+The frame restarts into the patched image, so it then needs the 15-second reset
+and `--setup-wifi` (see [Recovering a stuck frame](#recovering-a-stuck-frame)).
+After that, upload with a waveform number:
+
+```bash
+python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
+```
+
+On a 7.8" frame, `--waveform 3` changes only the pixels that differ, with no
+white fill and no flash. Without the option, the frame behaves exactly as
+stock. Repeated flash-free updates can leave faint ghosting, so send an
+ordinary upload now and then to clean the panel. `--restore --slot N` puts the
+stock firmware back. [PROTOCOL.md](PROTOCOL.md#display-refresh) has the analysis.
+
 ### Send photos from a phone
 
 `pixer_web.py` serves a small page that anyone on the same network can open on
@@ -432,6 +463,7 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | `--fit {cover,contain}` | `cover` | `cover` crops to fill the panel; `contain` letterboxes on white. |
 | `--dither {app,floyd-steinberg,atkinson,none}` | `app` | How the image is reduced to 16 grays. See [Choose a dither](#choose-a-dither). |
 | `--host` / `--port` | `192.168.1.1` / `6000` | Frame address and port. Defaults are for direct mode. |
+| `--waveform {0-9}` | off | Redraw with that display waveform and no white fill. Needs [patched firmware](#refresh-without-the-flash); stock firmware ignores it. |
 | `--output-bin PATH` | — | Write the packed payload to a file. |
 | `--dry-run` | off | Convert only; never open a socket. |
 | `--min-battery PERCENT` | off | Read the battery before uploading, and skip the upload below PERCENT. |

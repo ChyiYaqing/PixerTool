@@ -136,6 +136,24 @@ Pixer at 10.1.7.102:6000
   MCU firmware: GBT_170206-1_7.8A
 ```
 
+### 不闪屏刷新
+
+原厂固件每次上传都会先把整屏填白，再用会闪的波形重画，发送方无法改变。`pixer_firmware.py` 会给 Pixer! App 自带的主控固件（`res/raw/pixer.bin`）打补丁，让上传时可以选波形：
+
+```bash
+python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP --slot 3
+```
+
+`--slot` 指定写入哪个主控固件槽。相框总是从最后写入的槽启动，不管是本工具写的还是 Pixer! App 写的，而且无法查询当前是哪个槽，所以要写另一个。主控固件为 `GBT_170206-1_7.8A` 时，App 总是写槽 2，所以本工具从没写过这台相框时用 `3`。工具写完会提示下次该用哪个槽。
+
+相框会重启进入打过补丁的固件，之后需要按住电源键 15 秒恢复出厂，并重新执行 `--setup-wifi`（见[卡死与恢复按键说明](#卡死与恢复按键说明)）。完成后，上传时带上波形编号：
+
+```bash
+python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
+```
+
+在 7.8 寸相框上，`--waveform 3` 只改变有差异的像素，不填白，也不闪。不加这个选项时，相框的行为和原厂完全一样。连续多次不闪屏刷新可能留下淡淡的残影，隔一段时间普通上传一次即可清掉。`--restore --slot N` 可以装回原厂固件。分析过程见 [PROTOCOL.md](PROTOCOL.md#display-refresh)。
+
 ### 从手机直接发照片
 
 `pixer_web.py` 会启动一个轻量网页，同一局域网下的任意手机打开即可直接向相框发照片，无需安装任何 App，图片转换和上传均由运行该服务的电脑完成。
@@ -276,6 +294,7 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | `--fit {cover,contain}` | `cover` | `cover` 裁剪铺满屏幕；`contain` 留白完整显示原图。 |
 | `--dither {app,floyd-steinberg,atkinson,none}` | `app` | 16 级灰度抖动算法，详见[选择抖动算法](#选择抖动算法)。 |
 | `--host` / `--port` | `192.168.1.1` / `6000` | 相框地址与端口，默认适用于热点直连模式。 |
+| `--waveform {0-9}` | 关闭 | 用该编号的显示波形重画，且不先填白。需要[打过补丁的固件](#不闪屏刷新)，原厂固件会忽略。 |
 | `--output-bin PATH` | — | 将打包后的 `imagebin` 数据保存到文件。 |
 | `--dry-run` | 关闭 | 仅转换图片，不连接相框。 |
 | `--min-battery PERCENT` | 关闭 | 上传前读取电量，低于 `PERCENT` 则跳过上传。 |

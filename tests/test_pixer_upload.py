@@ -937,6 +937,16 @@ class TransferFailureTests(unittest.TestCase):
         self.assertIn("2097152 bytes", message)
         self.assertIn("--setup-wifi", message)
 
+    def test_waveform_rides_on_the_move_command(self):
+        sock = ScriptedSocket({b"#MOVE#3": [b"#end1#"]})
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            connect.return_value.__enter__.return_value = sock
+            ack = pixer_upload.upload_payload(
+                b"\x11" * 16, "10.1.7.102", 6000, progress_stream=io.StringIO(), waveform="3"
+            )
+        self.assertEqual(ack, b"#end1#")
+        self.assertEqual(sock.sent[-1], b"#MOVE#3")
+
     def test_lan_close_before_ack_points_to_factory_reset(self):
         sock = ScriptedSocket({b"#MOVE#d": [b""]})
         with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
