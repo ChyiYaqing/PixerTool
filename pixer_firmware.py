@@ -203,10 +203,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise pixer.PixerError(f"battery is {battery}%; charge the frame to {MIN_BATTERY}% first")
             install(image, path, args.host, args.port)
         other = next(slot for slot in SLOTS if slot != args.slot)
-        print(
-            f"Wrote {path}; the frame is restarting into it. Next time, use --slot {other}, "
-            "or --slot 3 if the Pixer! app updates the firmware first."
-        )
+        after_app = "" if other == 3 else ", or --slot 3 if the Pixer! app updates the firmware first"
+        print(f"Wrote {path}; the frame is restarting into it. Next time, use --slot {other}{after_app}.")
         return 0
     except (OSError, pixer.PixerError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

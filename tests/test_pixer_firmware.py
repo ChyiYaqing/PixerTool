@@ -111,7 +111,8 @@ class SlotTests(unittest.TestCase):
             code, install, out = self.run_main(action, "--slot", slot)
             self.assertEqual(code, 0)
             self.assertEqual(install.call_args.args[:2], (image, f"/sys/mcuimg{slot}.bin"))
-            self.assertIn(f"Next time, use --slot {other},", out)
+            self.assertIn(f"Next time, use --slot {other}", out)
+            self.assertEqual("Pixer! app" in out, other == "2")
 
 
 if __name__ == "__main__":

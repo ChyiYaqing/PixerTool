@@ -179,9 +179,13 @@ display task takes the first block. The MCU has four block buffers, freed in
 order, so when an upload of at least five blocks completes, the next
 upload's name cannot arrive before then. A transfer cut short before its
 fifth block still leaves that window open. The `#MOVE#` refresh still covers the
-whole panel, which with a digit changes only the pixels that differ. This has
-not yet been tried on a frame, so it is not yet known whether the controller
-reads the area before or after its 180-degree rotation.
+whole panel, which with a digit changes only the pixels that differ. On a 7.8"
+frame, `--region 96,96,256,256 --waveform 3` drew its 256 x 256 square at the
+top left, the right way up, and left the rest of the picture unchanged
+(checked by eye, 2026-12-04). So the controller reads the area in the
+uploaded image's coordinates, before its 180-degree rotation. That upload took
+3.8 s against 6.9 s for the whole image, about 1.3 s of each being the
+conversion.
 
 ## MCU firmware update
 
