@@ -235,8 +235,10 @@ another computer are not noticed, so run every sender for a frame on one
 computer. Name the firmware the frame runs, because the frame reports the same
 version either way: `"stock"` redraws the whole panel with the flash,
 `"waveform"` sends the whole panel, and `"partial"` sends the rectangle. On
-patched firmware a local change redraws without a flash, and a new picture
-redraws with one flash (waveform 2), which clears the old picture's ghost.
+patched firmware a local change redraws without a flash. A new picture, such
+as the first one after starting or a change over half the panel, redraws with
+one flash (waveform 2), which clears the old picture's ghost. Give every
+sender the same address for the frame.
 Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
 `dither="none"` keeps a change where it happened. Error diffusion spread a
 200 x 60 change down to the bottom of the panel.

@@ -75,6 +75,10 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(pixer.plan(None, self.clock, "stock")[:3], ("full", None, "d"))
         self.assertEqual(pixer.plan(self.blank, self.blank, "partial", clean=True)[:3], ("full", None, "d"))
 
+    def test_a_change_over_half_the_panel_is_a_new_picture(self):
+        wide = frame(Picture().box(0, 0, WIDTH, HEIGHT * 3 // 4))
+        self.assertEqual(pixer.plan(self.blank, wide, "partial")[:3], ("full", None, "2"))
+
     def test_a_change_too_tall_for_a_region_sends_the_whole_frame(self):
         tall = frame(Picture().box(0, 0, 16, HEIGHT))
         self.assertEqual(pixer.plan(self.blank, tall, "partial")[:3], ("full", None, "2"))

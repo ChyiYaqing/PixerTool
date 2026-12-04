@@ -15,15 +15,17 @@ version either way:
   rectangle around it, grown to 16-pixel columns and whole 1 KiB blocks.
 
 On the patched firmware, a local change redraws without a flash. A new
-picture, or one whose change is too tall for a rectangle, redraws with one
-flash (waveform 2), because the flash-free waveform leaves a ghost of the old
-picture there.
+picture redraws with one flash (waveform 2), because the flash-free waveform
+leaves a ghost of the old picture there. A new picture is one with no copy to
+compare with, or one whose change covers over half the panel or is too tall
+for a rectangle.
 
 The panel's current picture is the copy every PixerTool upload on this
 computer keeps (pixer_upload.SHOWN_PATH), named after its frame and read under
 the same lock. An upload from another computer is not noticed, so run every
-sender for a frame on one computer. With no copy for this frame, the next
-update sends the whole picture.
+sender for a frame on one computer, all with the same address for it. With no
+copy for this frame, as on the first run, the next update sends the whole
+picture.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ FAST = "3"  # no white fill and no flash, for a local change
 REPLACE = "2"  # one flash and no white fill: clears the old picture's ghost
 CLEAN = "d"  # the stock redraw: white fill, then the flash
 PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
+NEW_PICTURE = 0.5  # a change over this share of the panel counts as a new picture
 
 
 class Update(NamedTuple):
@@ -89,7 +92,7 @@ def plan(previous: Optional[bytes], current: bytes, firmware: str, clean: bool =
             region = _pixer.panel_region(box, *PANEL)
         except ValueError:  # too tall to send as whole blocks
             pass
-    if region is None:  # a new picture
+    if region is None or region.width * region.height > NEW_PICTURE * PANEL[0] * PANEL[1]:
         return Update("full", None, REPLACE, len(current))
     if firmware == "partial":
         return Update("region", region, FAST, region.width * region.height // 2)
@@ -154,8 +157,9 @@ class Pixer:
     def show(self, image: Union[str, Path, object], *, clean: bool = False) -> Update:
         """Show image: a PIL image at the panel size, in either orientation, or a file path.
 
-        Undithered ("none", the default) keeps a change where it happened, so a
-        clock tick sends a small rectangle. Error diffusion spreads it down the panel.
+        Undithered ("none", the default) keeps a change where it happened, so on
+        partial firmware, once the panel's picture is known, a clock tick sends a
+        small rectangle. Error diffusion spreads it down the panel.
         """
         current, width, height = self._frame(image)
         frame = _pixer.frame_id(self.host, self.port)
