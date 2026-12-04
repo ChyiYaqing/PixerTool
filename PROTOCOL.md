@@ -180,7 +180,7 @@ runs cannot be read back, and `pixer_firmware.py` writes only the slot named
 with `--slot 2` or `--slot 3`. Writing the slot that is running could leave
 the frame with no good image if the write failed partway. After the `reset`,
 the frame runs the slot written last, by either tool. On this firmware,
-nothing but `pixer_firmware.py` writes `mcuimg3`, so it is the safe first
+nothing but `pixer_firmware.py` writes `mcuimg3`, so it is the first
 choice; after that, the slot not written last is. Like any restart on this firmware,
 the `reset` leaves LAN connections closing immediately. After installing, the
 frame needs the 15-second reset and `--setup-wifi` before it accepts uploads again.
