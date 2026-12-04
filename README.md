@@ -245,6 +245,8 @@ as the frame shows it once redrawn (16 grays, after dithering). Every upload tha
 `pixer_upload.py`, keeps that picture in `~/.cache/pixer/shown.png`, so it
 covers cron cards too when the same user runs them. Uploads from other
 programs or other users do not update it, and it assumes one frame per user.
+An upload with `--region` removes it, because the rest of the panel is not
+known.
 
 Anyone who can open the page can change the picture, the same as anyone who
 can reach the frame's port 6000, and can see the picture now on the frame,
@@ -464,6 +466,7 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | `--dither {app,floyd-steinberg,atkinson,none}` | `app` | How the image is reduced to 16 grays. See [Choose a dither](#choose-a-dither). |
 | `--host` / `--port` | `192.168.1.1` / `6000` | Frame address and port. Defaults are for direct mode. |
 | `--waveform {0-9}` | off | Redraw with that display waveform and no white fill. Needs [patched firmware](#refresh-without-the-flash); stock firmware ignores it. |
+| `--region X,Y,W,H` | off | Send only this rectangle of the image, after `--fit`, grown to 16-pixel columns and at least five whole 1 KiB blocks. Needs [patched firmware](#refresh-without-the-flash) with partial loads; stock or waveform-only firmware loads the bytes from the start of a whole-panel image instead, until the next full upload. |
 | `--output-bin PATH` | — | Write the packed payload to a file. |
 | `--dry-run` | off | Convert only; never open a socket. |
 | `--min-battery PERCENT` | off | Read the battery before uploading, and skip the upload below PERCENT. |

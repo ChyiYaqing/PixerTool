@@ -149,7 +149,7 @@ string searches could not:
 So with stock firmware every upload refreshes the whole panel with a flash, and
 no network command changes that.
 
-`pixer_firmware.py` patches 58 bytes of the stock image. The `#MOVE#` byte then
+`pixer_firmware.py` patches 101 bytes of the stock image: 58 for the waveform and 43 for the partial load described below. The `#MOVE#` byte then
 reaches the display routine. For `d`, what the app and PixerTool send, the
 routine behaves as stock. A digit skips the white fill and refreshes the whole
 area with that waveform mode. The patched image is installed with the app's own
@@ -157,6 +157,35 @@ area with that waveform mode. The patched image is installed with the app's own
 byte is ignored. On a 7.8" frame with the patch installed, `#MOVE#3` updated the
 picture without the white fill or a flash, and `#MOVE#d` still flashed as
 stock (checked by eye, 2026-12-04). The other digits have not been tried.
+
+The patch also lets an upload carry only a rectangle. Stock firmware handles
+`#file#` like this:
+
+1. It reads the four-digit name length and the eight-digit size.
+2. It reads the name and logs it.
+3. It reads the data in 1024-byte buffers and passes each one to the display
+   task with its offset.
+
+At offset 0 the display task sends `LD_IMG_AREA` (`0x0021`). The arguments are
+endian 0, 4 bits a pixel and rotation 2, followed by the area: `{0, 0}` from a
+template plus the panel size. It then writes each buffer as 1024 bytes,
+whatever the buffer holds. The patched firmware copies the 8-byte name into
+the RAM that held the `fileName=%s` log string, and uses it as the area: x, y,
+w, h, each a little-endian 16-bit value. When x is 2048 or more, as it is for
+`imagebin`, the area stays the whole panel. `pixer_upload.py --region` sends
+a rectangle of 16-pixel columns, whose size is a whole number of 1024-byte
+blocks, so no block runs past its end. The name waits in that slot until the
+display task takes the first block. The MCU has four block buffers, freed in
+order, so when an upload of at least five blocks completes, the next
+upload's name cannot arrive before then. A transfer cut short before its
+fifth block still leaves that window open. The `#MOVE#` refresh still covers the
+whole panel, which with a digit changes only the pixels that differ. On a 7.8"
+frame, `--region 96,96,256,256 --waveform 3` drew its 256 x 256 square at the
+top left, the right way up, and left the rest of the picture unchanged
+(checked by eye, 2026-12-04). So the controller reads the area in the
+uploaded image's coordinates, before its 180-degree rotation. That upload took
+3.8 s against 6.9 s for the whole image, about 1.3 s of each being the
+conversion.
 
 ## MCU firmware update
 

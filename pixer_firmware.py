@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Patch the Pixer MCU firmware so #MOVE# picks the refresh waveform, and install it.
+"""Patch the Pixer MCU firmware for flash-free and partial updates, and install it.
 
 Stock firmware ignores the byte after #MOVE#: every upload first fills the
 panel white, then redraws it with waveform mode 2 (GC16), which flashes.
 The patched firmware keeps that for "d", the byte the app and PixerTool send.
 A digit 0-9 skips the white fill and redraws with that waveform mode instead.
-Any other byte redraws with mode 2 and no fill. PROTOCOL.md has the analysis.
+Any other byte redraws with mode 2 and no fill.
+
+Stock firmware also loads every upload as the whole panel. The patched firmware
+reads the 8-byte file name as a rectangle (x, y, w, h, little-endian 16-bit)
+and loads the pixels into just that area. "imagebin", the name the app sends,
+reads as x >= 2048, which still loads the whole panel. PROTOCOL.md has the
+analysis.
 """
 
 from __future__ import annotations
@@ -24,16 +30,15 @@ import pixer_upload as pixer
 STOCK_SHA256 = "cd4d8bd6d084243cd9280e80f0a5ae22621d1e7f2949b58463926cc60b25b01c"
 STOCK_SIZE = 110984
 
-# (file offset, stock bytes, patched bytes). Addresses in the comments are file
-# offset + 0x20004000. The image loads at 0x20004800, but the only
-# address-dependent instructions, branches and literal loads, are PC-relative.
+# (file offset, stock bytes, patched bytes). The image loads at 0x20004800, so
+# the addresses in the comments are file offset + 0x20004800.
 PATCHES = (
-    # #MOVE# handler, 0x20005fec: the byte (already in r1) goes into the display
+    # #MOVE# handler, 0x200067ec: the byte (already in r1) goes into the display
     # message's second word instead of the "#MOVE#: %c" log line.
     #   str.w r1, [sp, #168]
     #   nop
     (0x1FEC, "a0a011f066fa", "cdf8a81000bf"),
-    # Display routine, 0x2000811c. It reads the byte from its caller's message.
+    # Display routine, 0x2000891c. It reads the byte from its caller's message.
     #   push  {r0-r4, lr}
     #   ldr   r4, [sp, #28]        ; byte from the #MOVE# message
     #   movs  r0, #0
@@ -48,13 +53,13 @@ PATCHES = (
     #   movhs r0, #2               ; not a digit: GC16, as stock
     #   str   r0, [sp, #8]         ; mode
     #   ldr   r0, =ite_spi
-    #   bl    0x2001b598           ; as stock
-    #   bl    0x20009044           ; as stock
+    #   bl    0x2001bd98           ; as stock
+    #   bl    0x20009844           ; as stock
     #   cmp   r4, #'d'
     #   it    eq
-    #   bleq  0x20007a7e           ; white FILL_RECT, only for "d"
+    #   bleq  0x2000827e           ; white FILL_RECT, only for "d"
     #   mov   r0, sp
-    #   bl    0x200091ec           ; DPY_AREA (0x0034)
+    #   bl    0x200099ec           ; DPY_AREA (0x0034)
     #   pop   {r0-r4, pc}
     #   nop
     #   nop
@@ -65,6 +70,37 @@ PATCHES = (
         "1fb5079c00200090984908680190204630380a2828bf02200290924813f02e"
         "fa00f082ff642c08bffff79bfc684601f04ff81fbd00bf00bf",
     ),
+    # #file# handler, 0x2000685c, after it receives the name into sl. The name goes
+    # into the "fileName=%s" string, which only the log line it replaces used.
+    #   adr   r0, 0x20006a9c
+    #   ldm.w sl, {r2, r3}
+    #   stm   r0!, {r2, r3}
+    #   nop
+    #   nop
+    (0x205C, "6d448fa051462c7411f02bfa", "8fa09ae80c000cc000bf00bf"),
+    # Block writer, 0x200085f0, for the block at offset 0: the LD_IMG_AREA area.
+    # r1 points at the name (the literal below); stock copied a zero template.
+    #   ldm   r1, {r1, r2}         ; x | y << 16, w | h << 16
+    #   ldr   r0, =panel_size
+    #   ldr   r3, [r0]
+    #   tst.w r1, #0xf800          ; x < 2048: a rectangle
+    #   beq   1f
+    #   movs  r1, #0               ; otherwise the whole panel, as stock
+    #   mov   r2, r3
+    # 1: add  r0, sp, #0x14
+    #   stm   r0!, {r1, r2}
+    #   nop
+    #   nop
+    (
+        0x3DF0,
+        "0a6805a802604f6847600b890381c64803884288adf81830",
+        "06c9c948036811f4784f01d000211a4605a806c000bf00bf",
+    ),
+    # 0x2000860a: stock stored the panel height into the area here.
+    #   nop.w
+    (0x3E0A, "adf81a20", "aff30080"),
+    # Literal read at 0x200085ea: the area template 0x2001f050 becomes the name.
+    (0x3F00, "50f00120", "9c6a0020"),
 )
 
 # sendFile makes the slot it wrote the one the bootloader starts. The frame cannot
@@ -167,10 +203,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise pixer.PixerError(f"battery is {battery}%; charge the frame to {MIN_BATTERY}% first")
             install(image, path, args.host, args.port)
         other = next(slot for slot in SLOTS if slot != args.slot)
-        print(
-            f"Wrote {path}; the frame is restarting into it. Next time, use --slot {other}, "
-            "or --slot 3 if the Pixer! app updates the firmware first."
-        )
+        after_app = "" if other == 3 else ", or --slot 3 if the Pixer! app updates the firmware first"
+        print(f"Wrote {path}; the frame is restarting into it. Next time, use --slot {other}{after_app}.")
         return 0
     except (OSError, pixer.PixerError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
