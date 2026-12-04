@@ -1,0 +1,89 @@
+import hashlib
+import importlib.util
+import socket
+import sys
+import threading
+import unittest
+import unittest.mock
+from pathlib import Path
+
+
+ROOT = Path(__file__).parents[1]
+sys.path.insert(0, str(ROOT))
+SPEC = importlib.util.spec_from_file_location("pixer_firmware", ROOT / "pixer_firmware.py")
+pixer_firmware = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(pixer_firmware)
+
+# The app's firmware is proprietary and stays out of the repository.
+STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
+# sha256 of the patched image whose disassembly was reviewed.
+PATCHED_SHA256 = "a8f2b6f554c2835a12a992bc8866edf3b6c3a2a8f95a2a2c1e3119a8a72e94b8"
+
+
+class PatchTests(unittest.TestCase):
+    def test_refuses_an_image_that_is_not_stock(self):
+        with self.assertRaises(pixer_firmware.pixer.PixerError):
+            pixer_firmware.patch(bytes(pixer_firmware.STOCK_SIZE))
+
+    @unittest.skipUnless(STOCK_PATH.is_file(), "stock pixer.bin not present")
+    def test_produces_the_reviewed_image(self):
+        stock = STOCK_PATH.read_bytes()
+        patched = pixer_firmware.patch(stock)
+        self.assertEqual(hashlib.sha256(patched).hexdigest(), PATCHED_SHA256)
+        changed = sum(a != b for a, b in zip(stock, patched))
+        self.assertEqual((len(patched), changed), (len(stock), 58))
+
+
+class FakeMcu:
+    """Answers like the MCU: one recv() for the path, one for the size."""
+
+    def __init__(self):
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.port = self.listener.getsockname()[1]
+        self.received = {}
+        self.thread = threading.Thread(target=self.serve)
+        self.thread.start()
+
+    def serve(self):
+        connection, _ = self.listener.accept()
+        with connection:
+            connection.settimeout(10)
+            assert connection.recv(64) == b"#TEST#"
+            connection.sendall(b"Hello PC!")
+            assert connection.recv(64) == b"sendFile"
+            connection.sendall(b"filepath")
+            self.received["path"] = connection.recv(64)
+            self.received["size"] = connection.recv(64)
+            size = int(self.received["size"])
+            connection.sendall(b"Start")
+            data = bytearray()
+            while len(data) < size:
+                data.extend(connection.recv(65536))
+            self.received["data"] = bytes(data)
+            connection.sendall(b"OK!")
+            self.received["after"] = connection.recv(64)
+
+    def close(self):
+        self.thread.join(10)
+        self.listener.close()
+
+
+class InstallTests(unittest.TestCase):
+    def test_sends_path_and_size_in_separate_reads(self):
+        mcu = FakeMcu()
+        self.addCleanup(mcu.close)
+        image = bytes(range(256)) * 400
+        with unittest.mock.patch.object(pixer_firmware, "PATH_GAP", 0.2):
+            pixer_firmware.install(image, "/sys/mcuimg3.bin", "127.0.0.1", mcu.port)
+        mcu.close()
+        self.assertEqual(mcu.received["path"], b"/sys/mcuimg3.bin")
+        self.assertEqual(mcu.received["size"], str(len(image)).encode())
+        self.assertEqual(mcu.received["data"], image)
+        self.assertEqual(mcu.received["after"], b"reset")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -701,6 +701,7 @@ def upload_payload(
     connect_timeout: float = 10.0,
     ack_timeout: float = 180.0,
     progress_stream=None,
+    waveform: str = "d",
 ) -> bytes:
     header = file_header(len(payload))
     sent = 0
@@ -714,7 +715,7 @@ def upload_payload(
                 sock.sendall(view[sent:end])
                 sent = end
                 progress.sent(sent)
-            sock.sendall(b"#MOVE#d")
+            sock.sendall(b"#MOVE#" + waveform.encode("ascii"))
             progress.close()
             progress.started = time.monotonic()
 
@@ -791,6 +792,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=DITHER_METHODS,
         default="app",
         help="how to reduce the image to 16 grays (default: app, the original app's)",
+    )
+    parser.add_argument(
+        "--waveform",
+        choices=tuple("0123456789"),
+        default="d",
+        help="redraw with this display waveform and no white fill first; "
+        "needs firmware installed by pixer_firmware.py (stock firmware ignores it)",
     )
     parser.add_argument("--output-bin", type=Path, help="save converted imagebin data")
     parser.add_argument("--dry-run", action="store_true", help="convert only; do not contact Pixer")
@@ -898,7 +906,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.dry_run:
                 return 0
 
-            acknowledgement = upload_payload(payload, args.host, args.port)
+            acknowledgement = upload_payload(payload, args.host, args.port, waveform=args.waveform)
             remember_shown(payload, width, height)
         print(
             "Pixer acknowledged the upload: "

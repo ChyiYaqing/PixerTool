@@ -82,8 +82,9 @@ fields: the 25-byte `MAC@serial` device identifier, the battery percentage,
 and `#END#`. PixerTool does not send this query.
 
 The app also sends commands that unpair the frame (`#TOFF#`, `#CLBT#`) and
-that query or install firmware (`mcuImage`, `sendFile`). PixerTool does not
-send them.
+that query or install firmware (`mcuImage`, `sendFile`). PixerTool never sends
+the unpair commands. Only `pixer_firmware.py --install` and `--restore` send
+`sendFile` (see "MCU firmware update").
 
 ## Dormant wake command
 
@@ -121,40 +122,64 @@ then checked connection status through its cloud service. PixerTool uses the
 router's client list to confirm association separately. The setup request
 travels in plaintext over the hotspot.
 
-## Display refresh: whole-panel only
+## Display refresh
 
 The panel is driven by an ITE IT8951 controller: `res/raw/ite.bin` in the app
 carries the header `ITEEPD8951_A0100` and the string `GBT_v.A.35`, which equals
-the frame's reported `iteVersion`. The IT8951 itself supports partial-area
-updates and fast waveforms — `ite.bin` contains `Display(x,y,w,h)`,
-`ChangeWaveformMode`, `a2 mode`, `5-bits wbf`, `IT8951FillRectTest` and
-`IT8951WbfTest` — but those belong to the controller's built-in test console.
+the frame's reported `iteVersion`. Its command log names the user commands the
+MCU sends: `USDEF_I80_CMD_DPY_AREA` (`0x0034`: x, y, w, h, mode),
+`USDEF_I80_CMD_DPY_BUF_AREA` (`0x0037`) and `USDEF_I80_CMD_FILL_RECT`
+(`0x003A`: x, y, w, h, mode, color).
 
-The main MCU firmware (`res/raw/pixer.bin`) does not expose any of that over
-the network. Its image path reads the byte after `#MOVE#` only to log it
-(`#MOVE#: %c`), then runs one fixed `Display, ITE_UPDATE` followed by
-`WiFi, ITE_DONE`. `pixer.bin` holds no display area, partial, fast or refresh
-strings; the only `region` hits are unrelated ARM MPU memory-fault messages
-(`A_invalidRegionId`, `A_unalignedBaseAddr`). The Android app sends `#MOVE#d`
-from a single call site (`ShareActivity`, always `d`), so `d` is not a mode
-selector, and the app has no text-push or region command of its own.
+The MCU firmware (`res/raw/pixer.bin`, the same `GBT_170206-1_7.8A` the frame
+reports) is a TI CC3200 image loaded at `0x20004800`. Disassembly settles what
+string searches could not:
 
-Conclusion: with the shipped firmware, every upload triggers a full-panel
-refresh (about 5–10 seconds, with flashing). Partial or fast refresh is not
-reachable through the network protocol. The waveform images in the app
-(`waveform_new.bin`, `ite_new.bin`) only tune the physical drive curves; they
-do not change the MCU's full-refresh call path, and rewriting them risks
-physically damaging the panel. The only path to partial refresh would be custom
-MCU firmware, which PixerTool does not attempt: it never sends firmware or
-unpair commands (`#TOFF#`, `#CLBT#`, and the `ite_new.bin` / `pixer.bin` /
-`waveform_new.bin` upload paths).
+- `#file#` does not write a file. Each received block goes straight to the
+  IT8951 image buffer; the name is only logged.
+- The `#MOVE#` handler reads one byte, logs it (`#MOVE#: %c`) and posts display
+  message 12. The byte is not passed on, so it cannot select a mode.
+- Message 12 sends `FILL_RECT(0, 0, w, h, mode 0, color 255)` and then
+  `DPY_AREA(0, 0, w, h, mode 2)`. The area and mode come from a constant
+  `{0, 0, 0, 0, 2}` with the panel size filled in. Mode 2 is GC16, the
+  flashing full-quality waveform.
+- The MCU does refresh small areas, but only for its own progress bar and
+  status strip.
 
-Two questions remain open and would need a disassembler (Ghidra/IDA) on
-`pixer.bin` rather than string searches to answer: whether the `#MOVE#` handler
-has an unused `switch` over its byte (for example `#MOVE#f`/`p`/`a`), and
-whether the MCU ever issues the IT8951 `DPY_AREA` command (`0x0037`). Neither is
-exercised by the app, and using either would still likely require new firmware.
+So with stock firmware every upload refreshes the whole panel with a flash, and
+no network command changes that.
 
-Design consequence: treat the frame as slow media. Refresh once or a few times a
-day, and keep a fixed template so that most of the panel is unchanged between
-images, which softens the visible flash.
+`pixer_firmware.py` patches 58 bytes of the stock image. The `#MOVE#` byte then
+reaches the display routine. For `d`, what the app and PixerTool send, the
+routine behaves as stock. A digit skips the white fill and refreshes the whole
+area with that waveform mode. The patched image is installed with the app's own
+`sendFile` path (see below). On stock firmware `--waveform` changes nothing, because the
+byte is ignored. On a 7.8" frame with the patch installed, `#MOVE#3` updated the
+picture without the white fill or a flash, and `#MOVE#d` still flashed as
+stock (checked by eye, 2026-12-04). The other digits have not been tried.
+
+## MCU firmware update
+
+After `#TEST#`, the MCU's maintenance loop accepts `sendFile`. It answers
+`filepath`, reads the path with one `recv` of up to 64 bytes, reads the decimal
+size with a second `recv`, answers `Start`, writes the data and answers `OK!`.
+If the path names `/sys/mcuimgN.bin`, it then records that slot in
+`/sys/mcubootinfo.bin` as the image to boot. `reset` restarts the MCU.
+
+Because path and size are separate reads, a sender must not let them arrive in
+one segment. If they do, the MCU writes a file named after both, but still
+switches the boot slot from the first 11 characters of that name, to a slot
+it never wrote.
+
+The app asks `mcuImage` for the running slot and writes `/sys/mcuimg3.bin` when
+the answer is `1`, otherwise `/sys/mcuimg2.bin`. On `GBT_170206-1_7.8A`,
+`mcuVersion` is matched on its first three characters, so `mcuImage` gets the
+version string instead and the app always writes `mcuimg2`. `pixer_firmware.py`
+installs the patch into `mcuimg3`, so it never overwrites the image that is
+running, and restores stock into `mcuimg2`. Like any restart on this firmware,
+the `reset` leaves LAN connections closing immediately. After installing, the
+frame needs the 15-second reset and `--setup-wifi` before it accepts uploads again.
+
+The maintenance loop also contains factory commands (`fillRect`, `pattern1`,
+`pattern2`, `logo`, `setVCOM`, `updateWF`, `setPanelID`). PixerTool does not
+send them.
