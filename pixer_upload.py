@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import getpass
 import ipaddress
+import math
 import os
 import secrets
 import shutil
@@ -20,7 +22,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, NamedTuple
 
 
 DEFAULT_HOST = "192.168.1.1"
@@ -372,10 +374,61 @@ def build_payload(
     return pack_4bit(levels, width, height), width, height
 
 
-def file_header(payload_length: int) -> bytes:
+class Region(NamedTuple):
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+# Firmware from pixer_firmware.py reads the 8-byte file name as a Region and
+# loads the pixels into just that area. It writes every received block as
+# 1024 bytes, so a region must be whole blocks, and keeps 16-pixel columns.
+REGION_BLOCK = 1024
+REGION_ALIGN = 16
+
+
+def parse_region(text: str) -> Region:
+    try:
+        x, y, width, height = (int(part) for part in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError("use X,Y,WIDTH,HEIGHT in pixels") from None
+    if min(x, y) < 0 or min(width, height) < 1:
+        raise argparse.ArgumentTypeError("X and Y must be 0 or more, WIDTH and HEIGHT 1 or more")
+    return Region(x, y, width, height)
+
+
+def panel_region(region: Region, width: int, height: int) -> Region:
+    """Map a rectangle of a width x height image onto the packed panel, grown to what the firmware loads."""
+    x, y, w, h = region
+    if x + w > width or y + h > height:
+        raise ValueError(f"region {x},{y},{w},{h} does not fit the {width}x{height} image")
+    if width < height:  # pack_4bit turns image column c into panel row width - 1 - c
+        x, y, w, h = y, width - x - w, h, w
+    panel_height = LANDSCAPE_SIZE[1]
+    left = x - x % REGION_ALIGN
+    w = -(-(x + w) // REGION_ALIGN) * REGION_ALIGN - left
+    rows = 2 * REGION_BLOCK // math.gcd(w, 2 * REGION_BLOCK)  # w * h / 2 bytes, whole blocks
+    h = -(-h // rows) * rows
+    if h > panel_height:
+        raise ValueError("region is too tall to send as whole blocks; upload without --region")
+    return Region(left, min(y, panel_height - h), w, h)
+
+
+def region_bytes(payload: bytes, region: Region) -> bytes:
+    row = LANDSCAPE_SIZE[0] // 2
+    start, end = region.x // 2, (region.x + region.width) // 2
+    return b"".join(
+        payload[line * row + start : line * row + end]
+        for line in range(region.y, region.y + region.height)
+    )
+
+
+def file_header(payload_length: int, region: Region | None = None) -> bytes:
     if payload_length < 0 or payload_length > 99_999_999:
         raise ValueError("payload length does not fit the Pixer header")
-    return f"#file#0008{payload_length:08d}imagebin".encode("ascii")
+    name = b"imagebin" if region is None else struct.pack("<4H", *region)
+    return f"#file#0008{payload_length:08d}".encode("ascii") + name
 
 
 class Progress:
@@ -702,8 +755,9 @@ def upload_payload(
     ack_timeout: float = 180.0,
     progress_stream=None,
     waveform: str = "d",
+    region: Region | None = None,
 ) -> bytes:
-    header = file_header(len(payload))
+    header = file_header(len(payload), region)
     sent = 0
     progress = Progress(len(payload), stream=progress_stream)
     try:
@@ -799,6 +853,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="d",
         help="redraw with this display waveform and no white fill first; "
         "needs firmware installed by pixer_firmware.py (stock firmware ignores it)",
+    )
+    parser.add_argument(
+        "--region",
+        type=parse_region,
+        metavar="X,Y,W,H",
+        help="send only this rectangle of the image, grown to whole 1 KiB blocks; "
+        "needs firmware installed by pixer_firmware.py",
     )
     parser.add_argument("--output-bin", type=Path, help="save converted imagebin data")
     parser.add_argument("--dry-run", action="store_true", help="convert only; do not contact Pixer")
@@ -903,11 +964,26 @@ def main(argv: list[str] | None = None) -> int:
             if args.output_bin:
                 args.output_bin.write_bytes(payload)
                 print(f"Saved imagebin: {args.output_bin}", flush=True)
+            region = None
+            if args.region:
+                region = panel_region(args.region, width, height)
+                payload = region_bytes(payload, region)
+                print(
+                    f"Region {region.width}x{region.height} at {region.x},{region.y} "
+                    f"of the panel, {len(payload)} bytes",
+                    flush=True,
+                )
             if args.dry_run:
                 return 0
 
-            acknowledgement = upload_payload(payload, args.host, args.port, waveform=args.waveform)
-            remember_shown(payload, width, height)
+            acknowledgement = upload_payload(
+                payload, args.host, args.port, waveform=args.waveform, region=region
+            )
+            if region is None:
+                remember_shown(payload, width, height)
+            else:  # the rest of the panel still shows what was there, which is not known here
+                with contextlib.suppress(OSError):
+                    SHOWN_PATH.unlink(missing_ok=True)
         print(
             "Pixer acknowledged the upload: "
             + acknowledgement.decode("ascii", errors="backslashreplace")
