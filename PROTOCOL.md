@@ -178,10 +178,10 @@ the answer is `1`, otherwise `/sys/mcuimg2.bin`. On `GBT_170206-1_7.8A`,
 version string instead and the app always writes `mcuimg2`. So the slot that
 runs cannot be read back, and `pixer_firmware.py` writes only the slot named
 with `--slot 2` or `--slot 3`. Writing the slot that is running could leave
-the frame with no good image if the write failed partway. The running slot is
-the one written last, by either tool. On a frame this tool has never written
-to, or one the app updated last, that is `mcuimg2` (or the factory slot), so
-`mcuimg3` is safe; after a write by this tool, the other slot is. Like any restart on this firmware,
+the frame with no good image if the write failed partway. After the `reset`,
+the frame runs the slot written last, by either tool. On this firmware,
+nothing but `pixer_firmware.py` writes `mcuimg3`, so it is the safe first
+choice; after that, the slot not written last is. Like any restart on this firmware,
 the `reset` leaves LAN connections closing immediately. After installing, the
 frame needs the 15-second reset and `--setup-wifi` before it accepts uploads again.
 
