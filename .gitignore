@@ -18,3 +18,5 @@ misc/images/GPixer-Hello.png
 misc/english/*.json
 !misc/english/example.json
 !misc/english/work-*.json
+build/
+*.egg-info/

@@ -156,7 +156,10 @@ area with that waveform mode. The patched image is installed with the app's own
 `sendFile` path (see below). On stock firmware `--waveform` changes nothing, because the
 byte is ignored. On a 7.8" frame with the patch installed, `#MOVE#3` updated the
 picture without the white fill or a flash, and `#MOVE#d` still flashed as
-stock (checked by eye, 2026-12-04). The other digits have not been tried.
+stock (checked by eye, 2026-12-04). Replacing the whole picture with `#MOVE#3`
+left a ghost of the old one; `#MOVE#2` (GC16 without the white fill) flashed
+once and cleared it (checked by eye, 2026-12-04). The other digits have not
+been tried.
 
 The patch also lets an upload carry only a rectangle. Stock firmware handles
 `#file#` like this:

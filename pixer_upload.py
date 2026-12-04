@@ -269,6 +269,8 @@ def diffuse_16_levels(gray: bytes, width: int, height: int, method: str) -> byte
     if len(gray) != expected:
         raise ValueError(f"gray buffer is {len(gray)} bytes; expected {expected}")
     kernel = DIFFUSION_KERNELS[method]
+    if not kernel:  # each pixel on its own: the nearest level, as below
+        return bytearray(gray.translate(bytes(min(15, int(value / 17 + 0.5)) for value in range(256))))
     pad = 2
     rows = [[0.0] * (width + 2 * pad) for _ in range(3)]
     levels = bytearray(expected)
@@ -333,8 +335,8 @@ def unpack_4bit(packed: bytes, width: int, height: int) -> bytes:
     return bytes(levels)
 
 
-def gray_png(levels: bytes, width: int, height: int) -> bytes:
-    """An 8-bit grayscale PNG of 16-level pixels (0 is black)."""
+def gray_png(levels: bytes, width: int, height: int, frame: str = "") -> bytes:
+    """An 8-bit grayscale PNG of 16-level pixels (0 is black), naming the frame it shows."""
     gray = levels.translate(bytes(min(v, 15) * 17 for v in range(256)))
     rows = b"".join(b"\0" + gray[y * width:(y + 1) * width] for y in range(height))
 
@@ -342,15 +344,32 @@ def gray_png(levels: bytes, width: int, height: int) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    text = chunk(b"tEXt", b"frame\0" + frame.encode("ascii")) if frame else b""
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + text
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
 
 
-def remember_shown(payload: bytes, width: int, height: int) -> None:
-    """Keep a picture of what was just uploaded, as the frame shows it. Never fails the upload."""
+def frame_id(host: str, port: int) -> str:
+    return f"{host}:{port}"
+
+
+def forget_shown() -> None:
+    """The panel is about to change: drop the picture of what it showed."""
+    with contextlib.suppress(OSError):
+        SHOWN_PATH.unlink(missing_ok=True)
+
+
+def remember_shown(payload: bytes, width: int, height: int, frame: str = "") -> None:
+    """Keep a picture of what was just uploaded, as frame shows it. Never fails the upload."""
     fresh = SHOWN_PATH.with_name(f"{SHOWN_PATH.name}.{os.getpid()}.new")  # its own, even beside another upload
     try:
         SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
-        fresh.write_bytes(gray_png(unpack_4bit(payload, width, height), width, height))
+        fresh.write_bytes(gray_png(unpack_4bit(payload, width, height), width, height, frame))
         fresh.replace(SHOWN_PATH)
     except (OSError, ValueError) as exc:
         for stale in (fresh, SHOWN_PATH):  # no picture is better than the one before this upload
@@ -366,12 +385,14 @@ def build_payload(
 ) -> tuple[bytes, int, int]:
     width, height = target_size(image_path, orientation)
     rgb = convert_to_rgb(image_path, width, height, fit)
+    return pack_4bit(quantize(rgb, width, height, dither), width, height), width, height
+
+
+def quantize(rgb: bytes, width: int, height: int, dither: str = "app") -> bytearray:
+    """Reduce RGB pixels to the panel's 16 gray levels."""
     if dither == "app":
-        levels = dither_16_levels(rgb_to_gray(rgb, width, height), width, height)
-    else:
-        gray = rgb_to_gray(rgb, width, height, rounded=True)
-        levels = diffuse_16_levels(gray, width, height, dither)
-    return pack_4bit(levels, width, height), width, height
+        return dither_16_levels(rgb_to_gray(rgb, width, height), width, height)
+    return diffuse_16_levels(rgb_to_gray(rgb, width, height, rounded=True), width, height, dither)
 
 
 class Region(NamedTuple):
@@ -787,6 +808,7 @@ def upload_payload(
     progress = Progress(len(payload), stream=progress_stream)
     try:
         with connect_to_pixer(host, port, connect_timeout) as sock:
+            forget_shown()  # whatever happens next, the old picture may be gone
             sock.sendall(header)
             view = memoryview(payload)
             while sent < len(payload):
@@ -1005,11 +1027,8 @@ def main(argv: list[str] | None = None) -> int:
             acknowledgement = upload_payload(
                 payload, args.host, args.port, waveform=args.waveform, region=region
             )
-            if region is None:
-                remember_shown(payload, width, height)
-            else:  # the rest of the panel still shows what was there, which is not known here
-                with contextlib.suppress(OSError):
-                    SHOWN_PATH.unlink(missing_ok=True)
+            if region is None:  # with a region, the rest of the panel is not known here
+                remember_shown(payload, width, height, frame_id(args.host, args.port))
         print(
             "Pixer acknowledged the upload: "
             + acknowledgement.decode("ascii", errors="backslashreplace")

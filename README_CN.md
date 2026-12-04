@@ -154,6 +154,40 @@ python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
 
 在 7.8 寸相框上，`--waveform 3` 只改变有差异的像素，不填白，也不闪。不加这个选项时，相框的行为和原厂完全一样。连续多次不闪屏刷新可能留下淡淡的残影，隔一段时间普通上传一次即可清掉。`--restore --slot N` 可以装回原厂固件。分析过程见 [PROTOCOL.md](PROTOCOL.md#display-refresh)。
 
+### 用 Python 更新相框
+
+`pixer` 包让应用自己画画面（比如消息通知或时钟），并且只发送变化的部分。安装：`pip install git+https://github.com/ChyiYaqing/PixerTool`。不强制依赖 Pillow，任何带 `size`、`convert("RGB")` 和 `tobytes()` 的图片对象都可以。
+
+```python
+from PIL import Image, ImageDraw
+from pixer import Pixer
+
+frame = Pixer("FRAME_IP", firmware="partial")
+image = Image.new("L", (1872, 1404), 255)
+ImageDraw.Draw(image).text((1300, 40), "12:01", fill=0)
+update = frame.show(image)   # Update(kind="region", region=..., waveform="3", sent=14336)
+frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
+```
+
+`show` 会把新画面和相框当前的画面比较。当前画面来自本机每次上传都会保存的 `~/.cache/pixer/shown.png`。比较后它会选择不发送、发送包住变化的一个矩形，或者发送整屏。其他电脑上的上传这边察觉不到，所以同一台相框的所有发送方要跑在同一台电脑上。`firmware` 必须写明相框运行的固件，因为不管是哪种固件，相框报告的版本号都一样：`"stock"` 整屏闪屏重画，`"waveform"` 发送整屏，`"partial"` 只发送那个矩形。在补丁固件上，局部变化不闪屏。换一张新画面时会闪一下（波形 2），用来清掉上一张图的残影；第一次运行，或者变化超过半屏，都算新画面。所有发送方要用同一个地址访问这台相框。画面尺寸要是 1872 x 1404 或 1404 x 1872，也可以直接传文件路径。默认的 `dither="none"` 让变化只留在发生的位置；用误差扩散的话，一块 200 x 60 的变化会一路扩散到屏幕底部。
+
+在 7.8 寸相框上实测：整屏 5.8 秒，时钟的一位数字（14 KB）2.9 秒，一条通知框（323 KB）3.6 秒，全程不闪屏（2026-12-04）。
+
+`examples/` 里有基于它的演示程序，需要 Pillow 和一个中文字体（树莓派上装 `fonts-noto-cjk`）。加上 `--preview out.png` 只画出第一帧、不发送。
+
+| 演示 | 内容 |
+| --- | --- |
+| `clock.py` | 大字时钟，每分钟重画一次 |
+| `dashboard.py` | 时钟加最新一条通知；任何脚本都可以用 `notify.py "标题" "正文"` 投递通知 |
+| `progress.py` | 分步填满的进度条 |
+
+在 partial 固件上，每次重画只发送一个包住全部变化的对齐矩形，比如变化的数字，跨午夜时还包括日期。
+
+```sh
+python3 examples/dashboard.py --host FRAME_IP --firmware partial
+python3 examples/notify.py "构建完成" "main 上的 #42 已通过"   # 在另一个终端
+```
+
 ### 从手机直接发照片
 
 `pixer_web.py` 会启动一个轻量网页，同一局域网下的任意手机打开即可直接向相框发照片，无需安装任何 App，图片转换和上传均由运行该服务的电脑完成。
