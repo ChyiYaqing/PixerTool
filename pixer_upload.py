@@ -269,6 +269,8 @@ def diffuse_16_levels(gray: bytes, width: int, height: int, method: str) -> byte
     if len(gray) != expected:
         raise ValueError(f"gray buffer is {len(gray)} bytes; expected {expected}")
     kernel = DIFFUSION_KERNELS[method]
+    if not kernel:  # each pixel on its own: the nearest level, as below
+        return bytearray(gray.translate(bytes(min(15, int(value / 17 + 0.5)) for value in range(256))))
     pad = 2
     rows = [[0.0] * (width + 2 * pad) for _ in range(3)]
     levels = bytearray(expected)
@@ -366,12 +368,14 @@ def build_payload(
 ) -> tuple[bytes, int, int]:
     width, height = target_size(image_path, orientation)
     rgb = convert_to_rgb(image_path, width, height, fit)
+    return pack_4bit(quantize(rgb, width, height, dither), width, height), width, height
+
+
+def quantize(rgb: bytes, width: int, height: int, dither: str = "app") -> bytearray:
+    """Reduce RGB pixels to the panel's 16 gray levels."""
     if dither == "app":
-        levels = dither_16_levels(rgb_to_gray(rgb, width, height), width, height)
-    else:
-        gray = rgb_to_gray(rgb, width, height, rounded=True)
-        levels = diffuse_16_levels(gray, width, height, dither)
-    return pack_4bit(levels, width, height), width, height
+        return dither_16_levels(rgb_to_gray(rgb, width, height), width, height)
+    return diffuse_16_levels(rgb_to_gray(rgb, width, height, rounded=True), width, height, dither)
 
 
 class Region(NamedTuple):

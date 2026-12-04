@@ -1,0 +1,168 @@
+"""Drive a G+ Pixer frame from Python, sending only what changed.
+
+    from pixer import Pixer
+
+    frame = Pixer("10.1.7.102", firmware="partial")
+    frame.show(image)               # a PIL image at 1872x1404 or 1404x1872, or a file path
+    frame.show(image, clean=True)   # the flashing full redraw, which clears ghosting
+
+`firmware` says what the frame runs, because the frame reports the same MCU
+version either way:
+
+- "stock": every change redraws the whole panel with the white flash.
+- "waveform": pixer_firmware.py's patch; the whole panel, without the flash.
+- "partial": the same patch with partial loads; only the changed rectangle
+  travels, without the flash.
+
+The panel's current picture is read from the copy every PixerTool upload keeps
+(pixer_upload.SHOWN_PATH), under the same lock, so a scheduled card from
+another process is noticed. With no copy, the next update sends everything.
+"""
+
+from __future__ import annotations
+
+import io
+import struct
+import zlib
+from pathlib import Path
+from typing import NamedTuple, Optional, Union
+
+import pixer_upload as _pixer
+from pixer_upload import FrameBusy, PixerError, Region
+
+__all__ = ["FIRMWARE", "FrameBusy", "Pixer", "PixerError", "Region", "Update", "changed_box", "plan"]
+
+FIRMWARE = ("stock", "waveform", "partial")
+FAST = "3"  # no white fill and no flash, checked on a 7.8" frame
+CLEAN = "d"  # the stock redraw: white fill and flash, which clears ghosting
+PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
+
+
+class Update(NamedTuple):
+    kind: str  # "none", "region" or "full"
+    region: Optional[Region]
+    waveform: Optional[str]
+    sent: int  # bytes of pixels sent
+
+
+def changed_box(previous: bytes, current: bytes) -> Optional[Region]:
+    """The panel rectangle, to the pixel pair, where two packed frames differ."""
+    row = PANEL[0] // 2
+    top = bottom = None
+    left, right = row, 0
+    for line in range(PANEL[1]):
+        old, new = previous[line * row : (line + 1) * row], current[line * row : (line + 1) * row]
+        if old == new:
+            continue
+        diff = int.from_bytes(old, "big") ^ int.from_bytes(new, "big")
+        left = min(left, row - (diff.bit_length() + 7) // 8)
+        right = max(right, row - ((diff & -diff).bit_length() - 1) // 8)
+        top = line if top is None else top
+        bottom = line + 1
+    if top is None:
+        return None
+    return Region(left * 2, top, (right - left) * 2, bottom - top)
+
+
+def plan(previous: Optional[bytes], current: bytes, firmware: str, clean: bool = False) -> Update:
+    """How to bring the panel from previous to current. Both are packed frames."""
+    if clean:
+        return Update("full", None, CLEAN, len(current))
+    box = None
+    if previous is not None and len(previous) == len(current):
+        box = changed_box(previous, current)
+        if box is None:
+            return Update("none", None, None, 0)
+    if firmware == "stock":
+        return Update("full", None, CLEAN, len(current))
+    if firmware == "partial" and box is not None:
+        try:
+            region = _pixer.panel_region(box, *PANEL)
+        except ValueError:  # too tall to send as whole blocks
+            pass
+        else:
+            return Update("region", region, FAST, region.width * region.height // 2)
+    return Update("full", None, FAST, len(current))
+
+
+def shown_frame() -> Optional[bytes]:
+    """The packed frame the panel shows, from the copy uploads keep, if there is one."""
+    try:
+        data = _pixer.SHOWN_PATH.read_bytes()
+        chunks, at, pixels = {}, 8, b""
+        while at < len(data):
+            length, kind = struct.unpack(">I4s", data[at : at + 8])
+            body = data[at + 8 : at + 8 + length]
+            if kind == b"IDAT":
+                pixels += body
+            chunks.setdefault(kind, body)
+            at += 12 + length
+        width, height, depth, color = struct.unpack(">IIBB", chunks[b"IHDR"][:10])
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or (depth, color) != (8, 0):
+            return None
+        if (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE):
+            return None
+        rows = zlib.decompress(pixels)
+        stride = width + 1
+        gray = b"".join(rows[y * stride + 1 : (y + 1) * stride] for y in range(height))
+        levels = gray.translate(bytes(value // 17 for value in range(256)))
+        return _pixer.pack_4bit(levels, width, height)
+    except (OSError, ValueError, KeyError, struct.error, zlib.error):
+        return None
+
+
+class Pixer:
+    """One frame on the network. Every method holds the frame lock while it talks to it."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int = _pixer.DEFAULT_PORT,
+        *,
+        firmware: str,
+        dither: str = "none",
+        lock_wait: float = _pixer.LOCK_WAIT,
+    ) -> None:
+        if firmware not in FIRMWARE:
+            raise ValueError(f"firmware must be one of {', '.join(FIRMWARE)}")
+        if dither not in _pixer.DITHER_METHODS:
+            raise ValueError(f"dither must be one of {', '.join(_pixer.DITHER_METHODS)}")
+        self.host, self.port = host, port
+        self.firmware, self.dither, self.lock_wait = firmware, dither, lock_wait
+
+    def status(self) -> dict[str, str]:
+        """Battery level and firmware versions."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            return _pixer.read_status(self.host, self.port)
+
+    def show(self, image: Union[str, Path, object], *, clean: bool = False) -> Update:
+        """Show image: a PIL image at the panel size, in either orientation, or a file path.
+
+        Undithered ("none", the default) keeps a change where it happened, so a
+        clock tick sends only the clock. Error diffusion spreads it down the panel.
+        """
+        current, width, height = self._frame(image)
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            update = plan(shown_frame(), current, self.firmware, clean)
+            if update.kind == "none":
+                return update
+            data = current if update.region is None else _pixer.region_bytes(current, update.region)
+            _pixer.upload_payload(
+                data,
+                self.host,
+                self.port,
+                progress_stream=io.StringIO(),
+                waveform=update.waveform,
+                region=update.region,
+            )
+            _pixer.remember_shown(current, width, height)
+        return update
+
+    def _frame(self, image: Union[str, Path, object]) -> tuple[bytes, int, int]:
+        if isinstance(image, (str, Path)):
+            return _pixer.build_payload(Path(image), "auto", "cover", self.dither)
+        width, height = image.size
+        if (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE):
+            raise ValueError(f"draw the image at 1872x1404 or 1404x1872, not {width}x{height}")
+        levels = _pixer.quantize(image.convert("RGB").tobytes(), width, height, self.dither)
+        return _pixer.pack_4bit(levels, width, height), width, height

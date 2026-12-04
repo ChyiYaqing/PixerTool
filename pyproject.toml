@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pixertool"
+version = "0.1.0"
+description = "Send pictures to a G+ Pixer e-paper frame, and only what changed"
+readme = "README.md"
+requires-python = ">=3.9"
+
+[tool.setuptools]
+py-modules = ["pixer_upload"]
+packages = ["pixer"]
