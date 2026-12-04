@@ -82,7 +82,7 @@ class WebUploadTests(unittest.TestCase):
         self.assertFalse(path.exists())
         upload = self.mocks["upload_payload"]
         self.assertEqual(upload.call_args.args, (b"payload", "10.0.0.5", 6000))
-        self.mocks["remember_shown"].assert_called_once_with(b"payload", 1872, 1404)
+        self.mocks["remember_shown"].assert_called_once_with(b"payload", 1872, 1404, "10.0.0.5:6000")
 
     def test_the_shown_image_is_served_fresh(self):
         pixer.SHOWN_PATH.unlink(missing_ok=True)

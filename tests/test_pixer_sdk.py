@@ -56,25 +56,28 @@ class PlanTests(unittest.TestCase):
         update = pixer.plan(self.blank, self.clock, "partial")
         self.assertEqual((update.kind, update.waveform), ("region", "3"))
         region = update.region
-        self.assertLessEqual((region.x, region.y), (1500, 100))
+        self.assertLessEqual(region.x, 1500)
+        self.assertLessEqual(region.y, 100)
         self.assertGreaterEqual(region.x + region.width, 1700)
         self.assertGreaterEqual(region.y + region.height, 160)
         self.assertEqual(update.sent, region.width * region.height // 2)
 
     def test_other_firmware_sends_the_whole_frame(self):
-        for firmware, waveform in (("waveform", "3"), ("stock", "d")):
+        for firmware, waveform in (("waveform", "3"), ("stock", "d")):  # a local change
             with self.subTest(firmware=firmware):
                 update = pixer.plan(self.blank, self.clock, firmware)
                 self.assertEqual((update.kind, update.region, update.waveform), ("full", None, waveform))
                 self.assertEqual(update.sent, len(self.clock))
 
-    def test_an_unknown_panel_or_a_clean_gets_the_whole_frame(self):
-        self.assertEqual(pixer.plan(None, self.clock, "partial")[:3], ("full", None, "3"))
+    def test_a_new_picture_redraws_with_one_flash_and_a_clean_with_the_stock_one(self):
+        for firmware in ("partial", "waveform"):
+            self.assertEqual(pixer.plan(None, self.clock, firmware)[:3], ("full", None, "2"))
+        self.assertEqual(pixer.plan(None, self.clock, "stock")[:3], ("full", None, "d"))
         self.assertEqual(pixer.plan(self.blank, self.blank, "partial", clean=True)[:3], ("full", None, "d"))
 
     def test_a_change_too_tall_for_a_region_sends_the_whole_frame(self):
         tall = frame(Picture().box(0, 0, 16, HEIGHT))
-        self.assertEqual(pixer.plan(self.blank, tall, "partial")[:3], ("full", None, "3"))
+        self.assertEqual(pixer.plan(self.blank, tall, "partial")[:3], ("full", None, "2"))
 
     def test_the_changed_box_is_exact_to_the_pixel_pair(self):
         changed = frame(Picture().box(31, 7, 33, 9))
@@ -111,6 +114,11 @@ class ShowTests(unittest.TestCase):
         self.frame.show(Picture())
         pixer_upload.SHOWN_PATH.unlink()  # as an upload with --region leaves it
         self.assertEqual(self.frame.show(Picture().box(0, 0, 32, 32)).kind, "full")
+
+    def test_another_frame_s_picture_is_not_this_one_s(self):
+        self.frame.show(Picture())
+        other = pixer.Pixer("10.0.0.10", firmware="partial")
+        self.assertEqual(other.show(Picture()).kind, "full")
 
     def test_a_picture_must_be_drawn_at_the_panel_size(self):
         with self.assertRaises(ValueError):

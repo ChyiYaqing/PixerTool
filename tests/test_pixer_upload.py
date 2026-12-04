@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import io
 import shutil
@@ -926,7 +927,7 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(len(data), 48 * 256 // 2)
         self.assertEqual(saved.read_bytes(), data)
         self.assertEqual(kwargs["waveform"], "3")
-        self.assertFalse(pixer_upload.SHOWN_PATH.exists())  # the panel outside it is unknown
+        self.assertEqual(pixer_upload.SHOWN_PATH.read_bytes(), b"old")  # not replaced by the whole image
 
 
 class FrameLockTests(unittest.TestCase):
@@ -1029,6 +1030,17 @@ class TransferFailureTests(unittest.TestCase):
             )
         self.assertEqual(ack, b"#end1#")
         self.assertEqual(sock.sent[-1], b"#MOVE#3")
+
+    def test_an_upload_forgets_the_shown_picture_before_the_panel_changes(self):
+        pixer_upload.SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        for replies in ([b"#end1#"], [b""]):  # acknowledged, or the frame hung up
+            pixer_upload.SHOWN_PATH.write_bytes(b"old")
+            sock = ScriptedSocket({b"#MOVE#d": replies})
+            with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+                connect.return_value.__enter__.return_value = sock
+                with contextlib.suppress(pixer_upload.PixerError):
+                    pixer_upload.upload_payload(b"\x11" * 16, "10.1.7.102", 6000, progress_stream=io.StringIO())
+            self.assertFalse(pixer_upload.SHOWN_PATH.exists())
 
     def test_lan_close_before_ack_points_to_factory_reset(self):
         sock = ScriptedSocket({b"#MOVE#d": [b""]})

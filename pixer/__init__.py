@@ -4,19 +4,26 @@
 
     frame = Pixer("10.1.7.102", firmware="partial")
     frame.show(image)               # a PIL image at 1872x1404 or 1404x1872, or a file path
-    frame.show(image, clean=True)   # the flashing full redraw, which clears ghosting
+    frame.show(image, clean=True)   # the stock redraw: white fill, then the flash
 
 `firmware` says what the frame runs, because the frame reports the same MCU
 version either way:
 
 - "stock": every change redraws the whole panel with the white flash.
-- "waveform": pixer_firmware.py's patch; the whole panel, without the flash.
-- "partial": the same patch with partial loads; only the changed rectangle
-  travels, without the flash.
+- "waveform": pixer_firmware.py's patch; the whole panel travels.
+- "partial": the same patch with partial loads; a local change travels as one
+  rectangle around it, grown to 16-pixel columns and whole 1 KiB blocks.
 
-The panel's current picture is read from the copy every PixerTool upload keeps
-(pixer_upload.SHOWN_PATH), under the same lock, so a scheduled card from
-another process is noticed. With no copy, the next update sends everything.
+On the patched firmware, a local change redraws without a flash. A new
+picture, or one whose change is too tall for a rectangle, redraws with one
+flash (waveform 2), because the flash-free waveform leaves a ghost of the old
+picture there.
+
+The panel's current picture is the copy every PixerTool upload on this
+computer keeps (pixer_upload.SHOWN_PATH), named after its frame and read under
+the same lock. An upload from another computer is not noticed, so run every
+sender for a frame on one computer. With no copy for this frame, the next
+update sends the whole picture.
 """
 
 from __future__ import annotations
@@ -33,8 +40,9 @@ from pixer_upload import FrameBusy, PixerError, Region
 __all__ = ["FIRMWARE", "FrameBusy", "Pixer", "PixerError", "Region", "Update", "changed_box", "plan"]
 
 FIRMWARE = ("stock", "waveform", "partial")
-FAST = "3"  # no white fill and no flash, checked on a 7.8" frame
-CLEAN = "d"  # the stock redraw: white fill and flash, which clears ghosting
+FAST = "3"  # no white fill and no flash, for a local change
+REPLACE = "2"  # one flash and no white fill: clears the old picture's ghost
+CLEAN = "d"  # the stock redraw: white fill, then the flash
 PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
 
 
@@ -75,18 +83,21 @@ def plan(previous: Optional[bytes], current: bytes, firmware: str, clean: bool =
             return Update("none", None, None, 0)
     if firmware == "stock":
         return Update("full", None, CLEAN, len(current))
-    if firmware == "partial" and box is not None:
+    region = None
+    if box is not None:
         try:
             region = _pixer.panel_region(box, *PANEL)
         except ValueError:  # too tall to send as whole blocks
             pass
-        else:
-            return Update("region", region, FAST, region.width * region.height // 2)
+    if region is None:  # a new picture
+        return Update("full", None, REPLACE, len(current))
+    if firmware == "partial":
+        return Update("region", region, FAST, region.width * region.height // 2)
     return Update("full", None, FAST, len(current))
 
 
-def shown_frame() -> Optional[bytes]:
-    """The packed frame the panel shows, from the copy uploads keep, if there is one."""
+def shown_frame(frame: str) -> Optional[bytes]:
+    """The packed frame that frame shows, from the copy uploads keep, if it is for that frame."""
     try:
         data = _pixer.SHOWN_PATH.read_bytes()
         chunks, at, pixels = {}, 8, b""
@@ -97,13 +108,18 @@ def shown_frame() -> Optional[bytes]:
                 pixels += body
             chunks.setdefault(kind, body)
             at += 12 + length
-        width, height, depth, color = struct.unpack(">IIBB", chunks[b"IHDR"][:10])
-        if data[:8] != b"\x89PNG\r\n\x1a\n" or (depth, color) != (8, 0):
-            return None
-        if (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE):
+        width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+        if (
+            data[:8] != b"\x89PNG\r\n\x1a\n"
+            or chunks.get(b"tEXt") != b"frame\0" + frame.encode("ascii")
+            or (depth, color, interlace) != (8, 0, 0)
+            or (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE)
+        ):
             return None
         rows = zlib.decompress(pixels)
         stride = width + 1
+        if len(rows) != stride * height or any(rows[::stride]):  # only unfiltered rows, as gray_png writes
+            return None
         gray = b"".join(rows[y * stride + 1 : (y + 1) * stride] for y in range(height))
         levels = gray.translate(bytes(value // 17 for value in range(256)))
         return _pixer.pack_4bit(levels, width, height)
@@ -139,11 +155,12 @@ class Pixer:
         """Show image: a PIL image at the panel size, in either orientation, or a file path.
 
         Undithered ("none", the default) keeps a change where it happened, so a
-        clock tick sends only the clock. Error diffusion spreads it down the panel.
+        clock tick sends a small rectangle. Error diffusion spreads it down the panel.
         """
         current, width, height = self._frame(image)
+        frame = _pixer.frame_id(self.host, self.port)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
-            update = plan(shown_frame(), current, self.firmware, clean)
+            update = plan(shown_frame(frame), current, self.firmware, clean)
             if update.kind == "none":
                 return update
             data = current if update.region is None else _pixer.region_bytes(current, update.region)
@@ -155,7 +172,7 @@ class Pixer:
                 waveform=update.waveform,
                 region=update.region,
             )
-            _pixer.remember_shown(current, width, height)
+            _pixer.remember_shown(current, width, height, frame)
         return update
 
     def _frame(self, image: Union[str, Path, object]) -> tuple[bytes, int, int]:

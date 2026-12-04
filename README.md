@@ -225,14 +225,18 @@ frame = Pixer("FRAME_IP", firmware="partial")
 image = Image.new("L", (1872, 1404), 255)
 ImageDraw.Draw(image).text((1300, 40), "12:01", fill=0)
 update = frame.show(image)   # Update(kind="region", region=..., waveform="3", sent=14336)
-frame.show(image, clean=True)  # the flashing redraw that clears ghosting
+frame.show(image, clean=True)  # the stock redraw: white fill, then the flash
 ```
 
 `show` compares the frame with the panel's current picture, the copy every
-upload keeps in `~/.cache/pixer/shown.png`, and sends nothing, the changed
-rectangle, or the whole frame. Name the firmware the frame runs, because the
-frame reports the same version either way: `"stock"` redraws the whole panel
-with the flash, `"waveform"` without it, and `"partial"` sends only the change.
+upload on this computer keeps in `~/.cache/pixer/shown.png`, and sends
+nothing, a rectangle around the change, or the whole frame. Uploads from
+another computer are not noticed, so run every sender for a frame on one
+computer. Name the firmware the frame runs, because the frame reports the same
+version either way: `"stock"` redraws the whole panel with the flash,
+`"waveform"` sends the whole panel, and `"partial"` sends the rectangle. On
+patched firmware a local change redraws without a flash, and a new picture
+redraws with one flash (waveform 2), which clears the old picture's ghost.
 Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
 `dither="none"` keeps a change where it happened. Error diffusion spread a
 200 x 60 change down to the bottom of the panel.
