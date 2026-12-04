@@ -149,7 +149,7 @@ string searches could not:
 So with stock firmware every upload refreshes the whole panel with a flash, and
 no network command changes that.
 
-`pixer_firmware.py` patches 58 bytes of the stock image. The `#MOVE#` byte then
+`pixer_firmware.py` patches 101 bytes of the stock image: 58 for the waveform and 43 for the partial load described below. The `#MOVE#` byte then
 reaches the display routine. For `d`, what the app and PixerTool send, the
 routine behaves as stock. A digit skips the white fill and refreshes the whole
 area with that waveform mode. The patched image is installed with the app's own
@@ -174,7 +174,10 @@ the RAM that held the `fileName=%s` log string, and uses it as the area: x, y,
 w, h, each a little-endian 16-bit value. When x is 2048 or more, as it is for
 `imagebin`, the area stays the whole panel. `pixer_upload.py --region` sends
 a rectangle of 16-pixel columns, whose size is a whole number of 1024-byte
-blocks, so no block runs past its end. The `#MOVE#` refresh still covers the
+blocks, so no block runs past its end. The name waits in that slot until the
+display task takes the first block. The MCU has four block buffers, freed in
+order, so when an upload has at least five blocks, the next upload's name
+cannot arrive before then. The `#MOVE#` refresh still covers the
 whole panel, which with a digit changes only the pixels that differ. This has
 not yet been tried on a frame, so it is not yet known whether the controller
 reads the area before or after its 180-degree rotation.

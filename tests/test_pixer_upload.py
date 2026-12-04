@@ -850,11 +850,21 @@ class RegionTests(unittest.TestCase):
     PANEL_WIDTH, PANEL_HEIGHT = pixer_upload.LANDSCAPE_SIZE
 
     def test_the_header_name_carries_the_rectangle(self):
-        region = pixer_upload.Region(16, 2, 32, 64)
+        region = pixer_upload.Region(16, 2, 32, 320)
         self.assertEqual(
-            pixer_upload.file_header(1024, region),
-            b"#file#000800001024" + struct.pack("<4H", 16, 2, 32, 64),
+            pixer_upload.file_header(5120, region),
+            b"#file#000800005120" + struct.pack("<4H", 16, 2, 32, 320),
         )
+
+    def test_the_header_refuses_a_region_the_firmware_would_load_wrongly(self):
+        for region, length in (
+            ((8, 0, 32, 320), 5120),  # x off the 16-pixel grid
+            ((0, 0, 32, 320), 5000),  # bytes do not fill the area
+            ((0, 0, 32, 64), 1024),  # fewer than five blocks
+            ((1856, 0, 32, 320), 5120),  # past the right edge
+        ):
+            with self.subTest(region=region), self.assertRaises(ValueError):
+                pixer_upload.file_header(length, pixer_upload.Region(*region))
 
     def test_a_region_grows_to_whole_blocks_inside_the_panel(self):
         rng = __import__("random").Random(7)
@@ -868,7 +878,7 @@ class RegionTests(unittest.TestCase):
                     if width < height:  # where pack_4bit puts portrait pixels
                         x, y, w, h = y, width - x - w, h, w
                     self.assertEqual((region.x % 16, region.width % 16), (0, 0))
-                    self.assertEqual(region.width * region.height // 2 % 1024, 0)
+                    pixer_upload.check_region(region, region.width * region.height // 2)
                     self.assertLessEqual(region.x + region.width, self.PANEL_WIDTH)
                     self.assertLessEqual(region.y + region.height, self.PANEL_HEIGHT)
                     self.assertLessEqual(region.x, x)
@@ -904,12 +914,17 @@ class RegionTests(unittest.TestCase):
         mocks["upload_payload"].return_value = b"#end1#"
         pixer_upload.SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
         pixer_upload.SHOWN_PATH.write_bytes(b"old")
+        saved = pixer_upload.SHOWN_PATH.with_name("region.bin")
+        self.addCleanup(saved.unlink, missing_ok=True)
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            code = pixer_upload.main([__file__, "--region", "10,20,30,40", "--waveform", "3"])
+            code = pixer_upload.main(
+                [__file__, "--region", "10,20,30,40", "--waveform", "3", "--output-bin", str(saved)]
+            )
         self.assertEqual(code, 0)
         (data, *_), kwargs = mocks["upload_payload"].call_args
-        self.assertEqual(kwargs["region"], pixer_upload.Region(0, 20, 48, 128))
-        self.assertEqual(len(data), 48 * 128 // 2)
+        self.assertEqual(kwargs["region"], pixer_upload.Region(0, 20, 48, 256))
+        self.assertEqual(len(data), 48 * 256 // 2)
+        self.assertEqual(saved.read_bytes(), data)
         self.assertEqual(kwargs["waveform"], "3")
         self.assertFalse(pixer_upload.SHOWN_PATH.exists())  # the panel outside it is unknown
 

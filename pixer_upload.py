@@ -384,8 +384,30 @@ class Region(NamedTuple):
 # Firmware from pixer_firmware.py reads the 8-byte file name as a Region and
 # loads the pixels into just that area. It writes every received block as
 # 1024 bytes, so a region must be whole blocks, and keeps 16-pixel columns.
+# The name waits in one RAM slot until the display task takes the first block.
+# The MCU has four block buffers, freed in order, so a fifth block cannot
+# arrive before then, and neither can the next upload's name.
 REGION_BLOCK = 1024
+REGION_MIN_BLOCKS = 5
 REGION_ALIGN = 16
+
+
+def check_region(region: Region, payload_length: int) -> None:
+    """Refuse a region the patched firmware would load wrongly."""
+    x, y, w, h = region
+    panel_width, panel_height = LANDSCAPE_SIZE
+    if (
+        min(x, y) < 0
+        or x % REGION_ALIGN
+        or w % REGION_ALIGN
+        or min(w, h) < 1
+        or x + w > panel_width
+        or y + h > panel_height
+        or payload_length != w * h // 2
+        or payload_length % REGION_BLOCK
+        or payload_length < REGION_MIN_BLOCKS * REGION_BLOCK
+    ):
+        raise ValueError(f"{region} with {payload_length} bytes is not a region the firmware can load")
 
 
 def parse_region(text: str) -> Region:
@@ -409,6 +431,7 @@ def panel_region(region: Region, width: int, height: int) -> Region:
     left = x - x % REGION_ALIGN
     w = -(-(x + w) // REGION_ALIGN) * REGION_ALIGN - left
     rows = 2 * REGION_BLOCK // math.gcd(w, 2 * REGION_BLOCK)  # w * h / 2 bytes, whole blocks
+    h = max(h, -(-2 * REGION_MIN_BLOCKS * REGION_BLOCK // w))
     h = -(-h // rows) * rows
     if h > panel_height:
         raise ValueError("region is too tall to send as whole blocks; upload without --region")
@@ -427,6 +450,8 @@ def region_bytes(payload: bytes, region: Region) -> bytes:
 def file_header(payload_length: int, region: Region | None = None) -> bytes:
     if payload_length < 0 or payload_length > 99_999_999:
         raise ValueError("payload length does not fit the Pixer header")
+    if region is not None:
+        check_region(region, payload_length)
     name = b"imagebin" if region is None else struct.pack("<4H", *region)
     return f"#file#0008{payload_length:08d}".encode("ascii") + name
 
@@ -961,9 +986,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.image, args.orientation, args.fit, args.dither
             )
             print(f"Prepared {width}x{height}, {len(payload)} bytes", flush=True)
-            if args.output_bin:
-                args.output_bin.write_bytes(payload)
-                print(f"Saved imagebin: {args.output_bin}", flush=True)
             region = None
             if args.region:
                 region = panel_region(args.region, width, height)
@@ -973,6 +995,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"of the panel, {len(payload)} bytes",
                     flush=True,
                 )
+            if args.output_bin:
+                args.output_bin.write_bytes(payload)
+                print(f"Saved imagebin: {args.output_bin}", flush=True)
             if args.dry_run:
                 return 0
 
