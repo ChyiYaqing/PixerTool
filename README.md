@@ -255,6 +255,7 @@ first picture without sending it.
 | `clock.py` | A large clock that redraws each minute |
 | `dashboard.py` | A clock with the latest notification; `notify.py "title" "body"` queues one from any script |
 | `progress.py` | A progress bar that fills in steps |
+| `claude_sessions.py` | What the Claude Code sessions on this computer are doing: the other sessions above, and the followed session's prompts, tool calls and replies, a line each |
 
 On partial firmware each redraw sends an aligned rectangle around everything
 that changed, such as the digits and, at midnight, the date.

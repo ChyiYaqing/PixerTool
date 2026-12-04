@@ -180,6 +180,7 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 | `clock.py` | 大字时钟，每分钟重画一次 |
 | `dashboard.py` | 时钟加最新一条通知；任何脚本都可以用 `notify.py "标题" "正文"` 投递通知 |
 | `progress.py` | 分步填满的进度条 |
+| `claude_sessions.py` | 本机 Claude Code 会话正在做什么：上方列出其他会话，下方逐行显示正在跟随的会话的提问、工具调用和回复 |
 
 在 partial 固件上，每次重画只发送一个包住全部变化的对齐矩形，比如变化的数字，跨午夜时还包括日期。
 

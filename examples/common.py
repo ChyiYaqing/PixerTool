@@ -45,10 +45,10 @@ def preview(image: Image.Image, path: Path) -> None:
     print(f"Saved {path}")
 
 
-def send(target: Pixer, image: Image.Image) -> bool:
+def send(target: Pixer, image: Image.Image, clean: bool = False) -> bool:
     """Show image on the frame. False when the frame was busy or unreachable."""
     try:
-        update = target.show(image)
+        update = target.show(image, clean=clean)
     except PixerError as exc:
         print(f"not shown: {exc}", file=sys.stderr, flush=True)
         return False
