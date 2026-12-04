@@ -210,6 +210,36 @@ stock. Repeated flash-free updates can leave faint ghosting, so send an
 ordinary upload now and then to clean the panel. `--restore --slot N` puts the
 stock firmware back. [PROTOCOL.md](PROTOCOL.md#display-refresh) has the analysis.
 
+### Update the frame from Python
+
+The `pixer` package lets an app draw its own frames, such as notifications or
+a clock, and send only what changed. Install it with
+`pip install git+https://github.com/ChyiYaqing/PixerTool`. Pillow is not
+required, but any image with `size`, `convert("RGB")` and `tobytes()` works.
+
+```python
+from PIL import Image, ImageDraw
+from pixer import Pixer
+
+frame = Pixer("FRAME_IP", firmware="partial")
+image = Image.new("L", (1872, 1404), 255)
+ImageDraw.Draw(image).text((1300, 40), "12:01", fill=0)
+update = frame.show(image)   # Update(kind="region", region=..., waveform="3", sent=14336)
+frame.show(image, clean=True)  # the flashing redraw that clears ghosting
+```
+
+`show` compares the frame with the panel's current picture, the copy every
+upload keeps in `~/.cache/pixer/shown.png`, and sends nothing, the changed
+rectangle, or the whole frame. Name the firmware the frame runs, because the
+frame reports the same version either way: `"stock"` redraws the whole panel
+with the flash, `"waveform"` without it, and `"partial"` sends only the change.
+Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
+`dither="none"` keeps a change where it happened. Error diffusion spread a
+200 x 60 change down to the bottom of the panel.
+
+On a 7.8" frame, a full frame took 5.8 s, a clock digit (14 KB) 2.9 s, and a
+notification box (323 KB) 3.6 s, without a flash (2026-12-04).
+
 ### Send photos from a phone
 
 `pixer_web.py` serves a small page that anyone on the same network can open on

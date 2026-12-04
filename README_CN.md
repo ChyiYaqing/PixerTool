@@ -154,6 +154,25 @@ python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
 
 在 7.8 寸相框上，`--waveform 3` 只改变有差异的像素，不填白，也不闪。不加这个选项时，相框的行为和原厂完全一样。连续多次不闪屏刷新可能留下淡淡的残影，隔一段时间普通上传一次即可清掉。`--restore --slot N` 可以装回原厂固件。分析过程见 [PROTOCOL.md](PROTOCOL.md#display-refresh)。
 
+### 用 Python 更新相框
+
+`pixer` 包让应用自己画画面（比如消息通知或时钟），并且只发送变化的部分。安装：`pip install git+https://github.com/ChyiYaqing/PixerTool`。不强制依赖 Pillow，任何带 `size`、`convert("RGB")` 和 `tobytes()` 的图片对象都可以。
+
+```python
+from PIL import Image, ImageDraw
+from pixer import Pixer
+
+frame = Pixer("FRAME_IP", firmware="partial")
+image = Image.new("L", (1872, 1404), 255)
+ImageDraw.Draw(image).text((1300, 40), "12:01", fill=0)
+update = frame.show(image)   # Update(kind="region", region=..., waveform="3", sent=14336)
+frame.show(image, clean=True)  # 闪屏重画，用来清除残影
+```
+
+`show` 会把新画面和相框当前的画面比较。当前画面来自每次上传都会保存的 `~/.cache/pixer/shown.png`。比较后它会选择不发送、只发送变化的矩形，或者发送整屏。`firmware` 必须写明相框运行的固件，因为不管是哪种固件，相框报告的版本号都一样：`"stock"` 整屏闪屏重画，`"waveform"` 整屏不闪，`"partial"` 只发送变化的部分。画面尺寸要是 1872 x 1404 或 1404 x 1872，也可以直接传文件路径。默认的 `dither="none"` 让变化只留在发生的位置；用误差扩散的话，一块 200 x 60 的变化会一路扩散到屏幕底部。
+
+在 7.8 寸相框上实测：整屏 5.8 秒，时钟的一位数字（14 KB）2.9 秒，一条通知框（323 KB）3.6 秒，全程不闪屏（2026-12-04）。
+
 ### 从手机直接发照片
 
 `pixer_web.py` 会启动一个轻量网页，同一局域网下的任意手机打开即可直接向相框发照片，无需安装任何 App，图片转换和上传均由运行该服务的电脑完成。
