@@ -295,6 +295,7 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | `--dither {app,floyd-steinberg,atkinson,none}` | `app` | 16 级灰度抖动算法，详见[选择抖动算法](#选择抖动算法)。 |
 | `--host` / `--port` | `192.168.1.1` / `6000` | 相框地址与端口，默认适用于热点直连模式。 |
 | `--waveform {0-9}` | 关闭 | 用该编号的显示波形重画，且不先填白。需要[打过补丁的固件](#不闪屏刷新)，原厂固件会忽略。 |
+| `--region X,Y,W,H` | 关闭 | 只发送图片里的这个矩形，会扩大到 16 像素对齐的列和整数个 1 KiB 数据块。需要支持局部载入的[补丁固件](#不闪屏刷新)；其他固件会把这些字节画在屏幕顶部，直到下次整屏上传。还没在相框上试过。 |
 | `--output-bin PATH` | — | 将打包后的 `imagebin` 数据保存到文件。 |
 | `--dry-run` | 关闭 | 仅转换图片，不连接相框。 |
 | `--min-battery PERCENT` | 关闭 | 上传前读取电量，低于 `PERCENT` 则跳过上传。 |

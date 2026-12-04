@@ -158,6 +158,27 @@ byte is ignored. On a 7.8" frame with the patch installed, `#MOVE#3` updated the
 picture without the white fill or a flash, and `#MOVE#d` still flashed as
 stock (checked by eye, 2026-12-04). The other digits have not been tried.
 
+The patch also lets an upload carry only a rectangle. Stock firmware handles
+`#file#` like this:
+
+1. It reads the four-digit name length and the eight-digit size.
+2. It reads the name and logs it.
+3. It reads the data in 1024-byte buffers and passes each one to the display
+   task with its offset.
+
+At offset 0 the display task sends `LD_IMG_AREA` (`0x0021`). The arguments are
+endian 0, 4 bits a pixel and rotation 2, followed by the area: `{0, 0}` from a
+template plus the panel size. It then writes each buffer as 1024 bytes,
+whatever the buffer holds. The patched firmware copies the 8-byte name into
+the RAM that held the `fileName=%s` log string, and uses it as the area: x, y,
+w, h, each a little-endian 16-bit value. When x is 2048 or more, as it is for
+`imagebin`, the area stays the whole panel. `pixer_upload.py --region` sends
+a rectangle of 16-pixel columns, whose size is a whole number of 1024-byte
+blocks, so no block runs past its end. The `#MOVE#` refresh still covers the
+whole panel, which with a digit changes only the pixels that differ. This has
+not yet been tried on a frame, so it is not yet known whether the controller
+reads the area before or after its 180-degree rotation.
+
 ## MCU firmware update
 
 After `#TEST#`, the MCU's maintenance loop accepts `sendFile`. It answers
