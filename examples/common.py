@@ -40,17 +40,18 @@ def frame(args: argparse.Namespace) -> Pixer | None:
     return Pixer(args.host, firmware=args.firmware)
 
 
-def send(target: Pixer | None, image: Image.Image, args: argparse.Namespace) -> bool:
-    """Show image, or save it with --preview. False when the demo should stop."""
-    if target is None:
-        image.save(args.preview)
-        print(f"Saved {args.preview}")
-        return False
+def preview(image: Image.Image, path: Path) -> None:
+    image.save(path)
+    print(f"Saved {path}")
+
+
+def send(target: Pixer, image: Image.Image) -> bool:
+    """Show image on the frame. False when the frame was busy or unreachable."""
     try:
         update = target.show(image)
-    except PixerError as exc:  # a busy or unreachable frame: try again next time
+    except PixerError as exc:
         print(f"not shown: {exc}", file=sys.stderr, flush=True)
-        return True
+        return False
     where = f" at {tuple(update.region)}" if update.region else ""
     print(f"{update.kind}{where}: {update.sent} bytes", flush=True)
     return True
@@ -78,7 +79,8 @@ def wrap(draw: ImageDraw.ImageDraw, text: str, face: ImageFont.FreeTypeFont, wid
                 line += char
                 continue
             word = re.search(r"[A-Za-z0-9'-]+$", line) if re.match(r"[A-Za-z0-9'-]", char) else None
-            if word and word.start() > 0:  # move the unfinished English word down
+            if word and word.start() > 0 and draw.textlength(word.group() + char, font=face) <= width:
+                # move the unfinished English word down
                 lines.append(line[: word.start()].rstrip())
                 line = word.group() + char
             else:

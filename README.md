@@ -252,9 +252,12 @@ first picture without sending it.
 
 | Demo | What it shows |
 | --- | --- |
-| `clock.py` | A large clock; each minute only the changed digits are sent |
+| `clock.py` | A large clock that redraws each minute |
 | `dashboard.py` | A clock with the latest notification; `notify.py "title" "body"` queues one from any script |
-| `progress.py` | A progress bar that fills in steps, each sending only its new part |
+| `progress.py` | A progress bar that fills in steps |
+
+On partial firmware each redraw sends an aligned rectangle around everything
+that changed, such as the digits and, at midnight, the date.
 
 ```sh
 python3 examples/dashboard.py --host FRAME_IP --firmware partial

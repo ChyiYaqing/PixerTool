@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A large clock. Each minute only the digits that changed are sent.
+"""A large clock. On partial firmware each minute sends only a rectangle around what changed.
 
     python3 examples/clock.py --host 10.1.7.102 --firmware partial
 """
@@ -7,9 +7,9 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from common import SIZE, WEEKDAYS, canvas, font, frame, parser, send
+from common import SIZE, WEEKDAYS, canvas, font, frame, parser, preview, send
 
 
 def render(args, now: datetime):
@@ -23,8 +23,13 @@ def render(args, now: datetime):
 def main() -> None:
     args = parser(__doc__.splitlines()[0]).parse_args()
     target = frame(args)
-    while send(target, render(args, datetime.now()), args):
-        time.sleep(60 - time.time() % 60 + 0.5)  # just after the next minute starts
+    if target is None:
+        return preview(render(args, datetime.now()), args.preview)
+    while True:
+        minute = datetime.now().replace(second=0, microsecond=0)
+        send(target, render(args, minute))
+        # Just after the next minute starts, measured from the minute drawn, so a slow upload skips none.
+        time.sleep(max(0.0, (minute + timedelta(minutes=1)).timestamp() - time.time()) + 0.5)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""A progress bar that fills in steps. Each step sends only the bar's new part.
+"""A progress bar that fills in steps. On partial firmware each step sends only a rectangle around what changed.
 
     python3 examples/progress.py --host 10.1.7.102 --firmware partial --steps 5
 """
 
 from __future__ import annotations
 
-from common import SIZE, canvas, font, frame, parser, send
+import sys
+
+from common import SIZE, canvas, font, frame, parser, preview, send
 
 
 def render(args, title: str, done: int, steps: int):
@@ -27,10 +29,14 @@ def main() -> None:
     cli.add_argument("--steps", type=int, default=5)
     cli.add_argument("--title", default="正在部署 PixerTool")
     args = cli.parse_args()
+    if args.steps < 1:
+        cli.error("--steps must be at least 1")
     target = frame(args)
+    if target is None:
+        return preview(render(args, args.title, 0, args.steps), args.preview)
     for done in range(args.steps + 1):
-        if not send(target, render(args, args.title, done, args.steps), args):
-            return
+        if not send(target, render(args, args.title, done, args.steps)):
+            sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A clock with the latest notification. Only the part that changed is sent.
+"""A clock with the latest notification. On partial firmware only a rectangle around what changed is sent.
 
     python3 examples/dashboard.py --host 10.1.7.102 --firmware partial
     python3 examples/notify.py "构建完成" "main 上的 #42 已通过"    # in another terminal
@@ -15,14 +15,14 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from common import SIZE, WEEKDAYS, canvas, font, frame, parser, send, wrap
+from common import SIZE, WEEKDAYS, canvas, font, frame, parser, preview, send, wrap
 from notify import NOTES
 
 
 def latest(notes: Path) -> tuple[dict | None, int]:
     """The newest notification and how many came today."""
     try:
-        lines = notes.read_text(encoding="utf-8").splitlines()
+        lines = notes.read_text(encoding="utf-8").split("\n")  # not splitlines(): JSON may hold U+2028
     except FileNotFoundError:
         return None, 0
     queued = [json.loads(line) for line in lines if line.strip()]
@@ -58,14 +58,14 @@ def main() -> None:
     cli.add_argument("--notes", type=Path, default=NOTES, help=f"queue file notify.py writes (default: {NOTES})")
     args = cli.parse_args()
     target = frame(args)
+    if target is None:
+        return preview(render(args, datetime.now(), *latest(args.notes)), args.preview)
     shown = None
     while True:
         now = datetime.now()
         note, count = latest(args.notes)
         state = (now.strftime("%H:%M"), json.dumps(note), count)
-        if state != shown:
-            if not send(target, render(args, now, note, count), args):
-                return
+        if state != shown and send(target, render(args, now, note, count)):
             shown = state
         time.sleep(2)
 

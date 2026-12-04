@@ -177,9 +177,11 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 
 | 演示 | 内容 |
 | --- | --- |
-| `clock.py` | 大字时钟，每分钟只发送变化的数字 |
+| `clock.py` | 大字时钟，每分钟重画一次 |
 | `dashboard.py` | 时钟加最新一条通知；任何脚本都可以用 `notify.py "标题" "正文"` 投递通知 |
-| `progress.py` | 分步填满的进度条，每一步只发送新增的那一段 |
+| `progress.py` | 分步填满的进度条 |
+
+在 partial 固件上，每次重画只发送一个包住全部变化的对齐矩形，比如变化的数字，跨午夜时还包括日期。
 
 ```sh
 python3 examples/dashboard.py --host FRAME_IP --firmware partial
