@@ -25,7 +25,8 @@ STOCK_SHA256 = "cd4d8bd6d084243cd9280e80f0a5ae22621d1e7f2949b58463926cc60b25b01c
 STOCK_SIZE = 110984
 
 # (file offset, stock bytes, patched bytes). Addresses in the comments are file
-# offset + 0x20004000; every patched instruction is PC-relative.
+# offset + 0x20004000. The image loads at 0x20004800, but the only
+# address-dependent instructions, branches and literal loads, are PC-relative.
 PATCHES = (
     # #MOVE# handler, 0x20005fec: the byte (already in r1) goes into the display
     # message's second word instead of the "#MOVE#: %c" log line.
@@ -69,8 +70,9 @@ PATCHES = (
 # sendFile makes the slot it wrote the one the bootloader starts. The frame cannot
 # say which slot it runs: its mcuImage query is unreachable, because the "mcu"
 # prefix check for mcuVersion answers first. So the app always writes mcuimg2.
-# The patch goes to mcuimg3, which the app never writes on this firmware, so it
-# never overwrites the running image; restoring writes stock back where the app does.
+# The first install goes to mcuimg3, which the app never writes on this firmware,
+# so it does not overwrite the running image. A second install, or a restore while
+# mcuimg2 runs, does overwrite it: restore first before installing a new patch.
 INSTALL_SLOT = "/sys/mcuimg3.bin"
 RESTORE_SLOT = "/sys/mcuimg2.bin"
 # The MCU reads the path and the size with two separate recv() calls. If they

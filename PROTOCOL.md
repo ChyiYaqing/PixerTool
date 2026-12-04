@@ -166,8 +166,9 @@ size with a second `recv`, answers `Start`, writes the data and answers `OK!`.
 If the path names `/sys/mcuimgN.bin`, it then records that slot in
 `/sys/mcubootinfo.bin` as the image to boot. `reset` restarts the MCU.
 
-Because path and size are separate reads, a sender must not let them arrive in
-one segment. If they do, the MCU writes a file named after both, but still
+Because path and size are separate reads, each must arrive whole in its own
+`recv`. TCP does not promise that; a pause after the path makes it very likely,
+not certain. If they do, the MCU writes a file named after both, but still
 switches the boot slot from the first 11 characters of that name, to a slot
 it never wrote.
 
@@ -175,8 +176,9 @@ The app asks `mcuImage` for the running slot and writes `/sys/mcuimg3.bin` when
 the answer is `1`, otherwise `/sys/mcuimg2.bin`. On `GBT_170206-1_7.8A`,
 `mcuVersion` is matched on its first three characters, so `mcuImage` gets the
 version string instead and the app always writes `mcuimg2`. `pixer_firmware.py`
-installs the patch into `mcuimg3`, so it never overwrites the image that is
-running, and restores stock into `mcuimg2`. Like any restart on this firmware,
+installs the patch into `mcuimg3`, so a first install does not overwrite the
+image that is running, and restores stock into `mcuimg2`. Installing twice, or
+restoring while `mcuimg2` runs, rewrites the running slot. Like any restart on this firmware,
 the `reset` leaves LAN connections closing immediately. After installing, the
 frame needs the 15-second reset and `--setup-wifi` before it accepts uploads again.
 
