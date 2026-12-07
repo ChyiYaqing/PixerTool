@@ -247,6 +247,19 @@ Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
 `dither="none"` keeps a change where it happened. Error diffusion spread a
 200 x 60 change down to the bottom of the panel.
 
+Flash-free updates leave a faint ghost that builds up, and the panel can lose
+its picture when the frame restarts or on some Wi-Fi drops, which the frame
+cannot report. So once `full_after` seconds have passed since the last flash
+(30 minutes by default), or after `full_every` flash-free updates (off by
+default), the next update that would be flash-free redraws the whole panel
+with one flash instead:
+`Pixer("FRAME_IP", firmware="partial", full_after=600, full_every=50)`. `None`
+turns either off. Nothing is sent while nothing changes, so an idle frame does
+not flash, and a picture that stops changing is not recovered either. The
+command line and the web page do not record their flashes, so while either
+limit is on, the first update that would be flash-free after one of their
+uploads flashes.
+
 On a 7.8" frame, a full frame took 5.8 s, a clock digit (14 KB) 2.9 s, and a
 notification box (323 KB) 3.6 s, without a flash (2026-12-04).
 
