@@ -211,6 +211,102 @@ class ShowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pixer.Pixer("10.0.0.9", firmware="patched")
 
+    def test_below_min_battery_nothing_is_sent(self):
+        self.frame.show(Picture())
+        before = pixer.shown_frame("10.0.0.9:6000")
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=19):
+            with self.assertRaises(pixer.LowBattery) as caught:
+                gated.show(Picture().box(0, 0, 32, 32))
+        self.assertEqual((caught.exception.battery, caught.exception.minimum), (19, 20))
+        self.assertEqual(self.upload.call_count, 1)
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000"), before)
+
+    def test_at_min_battery_the_update_is_sent(self):
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=20):
+            self.assertEqual(gated.show(Picture()).kind, "full")
+        self.upload.assert_called_once()
+
+    def test_nothing_to_send_reads_no_battery(self):
+        self.frame.show(Picture())
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery") as read:
+            self.assertEqual(gated.show(Picture()).kind, "none")
+        read.assert_not_called()
+
+    def test_a_battery_reading_serves_five_minutes(self):
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=80) as read, \
+                unittest.mock.patch.object(pixer.time, "monotonic", return_value=1000.0) as clock:
+            gated.show(Picture())
+            clock.return_value = 1299.0
+            gated.show(Picture().box(0, 0, 32, 32))
+            self.assertEqual(read.call_count, 1)
+            clock.return_value = 1300.0
+            gated.show(Picture().box(0, 0, 64, 32))
+            self.assertEqual(read.call_count, 2)
+
+    def test_min_battery_must_be_a_percentage(self):
+        for value in (-1, 101, 50.5, "50"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                pixer.Pixer("10.0.0.9", firmware="partial", min_battery=value)
+        for value in (0, 100, None):
+            pixer.Pixer("10.0.0.9", firmware="partial", min_battery=value)
+
+
+class FrameTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patch = unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_discover_scans_the_named_network(self):
+        frames = {("10.0.0.3", 6001), ("10.0.0.6", 6001)}
+        with unittest.mock.patch.object(pixer_upload, "is_pixer", side_effect=lambda host, port, *_: (host, port) in frames):
+            self.assertEqual(pixer.discover("10.0.0.0/29", port=6001), ["10.0.0.3", "10.0.0.6"])
+
+    def test_discover_defaults_to_this_computer_s_slash_24(self):
+        with unittest.mock.patch.object(pixer_upload, "local_source_address", return_value="10.0.0.5"), \
+                unittest.mock.patch.object(pixer_upload, "is_pixer", side_effect=lambda host, *_: host == "10.0.0.200"):
+            self.assertEqual(pixer.discover(), ["10.0.0.200"])
+
+    def test_discover_refuses_text_that_is_not_a_network(self):
+        with unittest.mock.patch.object(pixer_upload, "is_pixer") as probe:
+            for text in ("10.1.7", "frame.local"):
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    pixer.discover(text)
+        probe.assert_not_called()
+
+    def test_setup_wifi_sends_the_password_and_returns_the_identifier_as_text(self):
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            sock = connect.return_value.__enter__.return_value
+            sock.makefile.return_value = io.BytesIO(b"00" + bytes(32) + b"0" + b"#SMAC#0123456789AB@1234TEST5678")
+            self.assertEqual(pixer.setup_wifi("Home-WiFi", "example-password"), "0123456789AB@1234TEST5678")
+        self.assertEqual(connect.call_args.args[:2], (pixer_upload.DEFAULT_HOST, pixer_upload.DEFAULT_PORT))
+        self.assertIn(b"example-password", sock.sendall.call_args_list[1].args[0])
+
+    def test_ping_asks_at_the_frame_s_address(self):
+        with unittest.mock.patch.object(pixer_upload, "is_pixer", side_effect=lambda host, port, *_: (host, port) == ("10.0.0.9", 6000)):
+            self.assertTrue(pixer.Pixer("10.0.0.9", firmware="partial").ping())
+            self.assertFalse(pixer.Pixer("10.0.0.9", 6001, firmware="partial").ping())
+
+    def test_battery_reads_the_level_in_percent(self):
+        with unittest.mock.patch.object(pixer_upload, "read_status", return_value={"Battery": "85%"}) as status:
+            self.assertEqual(pixer.Pixer("10.0.0.9", firmware="partial").battery(), 85)
+        status.assert_called_once_with("10.0.0.9", 6000)
+
+    def test_ping_and_battery_wait_for_the_frame(self):
+        frame = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+        with unittest.mock.patch.object(pixer_upload, "is_pixer", return_value=True), \
+                unittest.mock.patch.object(pixer_upload, "read_status", return_value={"Battery": "85%"}), \
+                pixer_upload.frame_lock("10.0.0.9", 6000, wait=0):
+            for call in (frame.ping, frame.battery):
+                with self.subTest(call=call.__name__), self.assertRaises(pixer.FrameBusy):
+                    call()
+
 
 if __name__ == "__main__":
     unittest.main()

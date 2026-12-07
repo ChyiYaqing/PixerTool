@@ -42,6 +42,7 @@ picture.
 from __future__ import annotations
 
 import io
+import ipaddress
 import math
 import struct
 import time
@@ -52,7 +53,21 @@ from typing import NamedTuple, Optional, Union
 import pixer_upload as _pixer
 from pixer_upload import FrameBusy, PixerError, Region
 
-__all__ = ["FIRMWARE", "FrameBusy", "Pixer", "PixerError", "Region", "Shown", "Update", "changed_box", "plan", "shown_frame"]
+__all__ = [
+    "FIRMWARE",
+    "FrameBusy",
+    "LowBattery",
+    "Pixer",
+    "PixerError",
+    "Region",
+    "Shown",
+    "Update",
+    "changed_box",
+    "discover",
+    "plan",
+    "setup_wifi",
+    "shown_frame",
+]
 
 FIRMWARE = ("stock", "waveform", "partial")
 FAST = "3"  # no white fill and no flash, for a local change
@@ -61,6 +76,15 @@ CLEAN = "d"  # the stock redraw: white fill, then the flash
 PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
 NEW_PICTURE = 0.5  # a change over this share of the panel counts as a new picture
 FULL_AFTER = 1800.0  # seconds: the default for Pixer(full_after=...)
+BATTERY_REUSE = 300.0  # seconds one battery reading serves Pixer(min_battery=...)
+
+
+class LowBattery(PixerError):
+    """Raised when the frame's battery is below the minimum. Nothing was sent."""
+
+    def __init__(self, battery: int, minimum: int) -> None:
+        super().__init__(f"the frame's battery is {battery}%, below {minimum}%; charge the frame")
+        self.battery, self.minimum = battery, minimum
 
 
 class Update(NamedTuple):
@@ -159,6 +183,17 @@ def shown_frame(frame: str) -> Optional[Shown]:
         return None
 
 
+def discover(network: Optional[str] = None, port: int = _pixer.DEFAULT_PORT) -> list[str]:
+    """Frames that answer the greeting on network, such as "10.1.7.0/24"; by default this computer's /24."""
+    scanned = _pixer.local_network() if network is None else ipaddress.IPv4Network(network, strict=False)
+    return _pixer.discover(scanned, port)
+
+
+def setup_wifi(ssid: str, password: str) -> str:
+    """From the frame's own hotspot, join it to the WPA2 network ssid. Returns the frame's device identifier."""
+    return _pixer.setup_wifi(ssid, password).decode("ascii", errors="backslashreplace")
+
+
 class Pixer:
     """One frame on the network. Every method holds the frame lock while it talks to it."""
 
@@ -172,6 +207,7 @@ class Pixer:
         lock_wait: float = _pixer.LOCK_WAIT,
         full_after: Optional[float] = FULL_AFTER,
         full_every: Optional[int] = None,
+        min_battery: Optional[int] = None,
     ) -> None:
         if firmware not in FIRMWARE:
             raise ValueError(f"firmware must be one of {', '.join(FIRMWARE)}")
@@ -181,14 +217,27 @@ class Pixer:
             raise ValueError("full_after must be a number of seconds above 0, or None")
         if full_every is not None and not (isinstance(full_every, int) and full_every >= 1):
             raise ValueError("full_every must be a whole number from 1, or None")
+        if min_battery is not None and not (isinstance(min_battery, int) and 0 <= min_battery <= 100):
+            raise ValueError("min_battery must be a whole number from 0 to 100, or None")
         self.host, self.port = host, port
         self.full_after, self.full_every = full_after, full_every
+        self.min_battery, self._battery = min_battery, None  # (time.monotonic(), percent) of the last reading
         self.firmware, self.dither, self.lock_wait = firmware, dither, lock_wait
 
     def status(self) -> dict[str, str]:
         """Battery level and firmware versions."""
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
             return _pixer.read_status(self.host, self.port)
+
+    def ping(self) -> bool:
+        """Whether a Pixer answers the greeting at this address."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            return _pixer.is_pixer(self.host, self.port)
+
+    def battery(self) -> int:
+        """The battery level, in percent."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            return _pixer.read_battery(self.host, self.port)
 
     def show(self, image: Union[str, Path, object], *, clean: bool = False) -> Update:
         """Show image: a PIL image at the panel size, in either orientation, or a file path.
@@ -206,6 +255,7 @@ class Pixer:
                 return update
             if update.waveform == FAST and self._due(shown):
                 update = Update("full", None, REPLACE, len(current))
+            self._check_battery()
             data = current if update.region is None else _pixer.region_bytes(current, update.region)
             _pixer.upload_payload(
                 data,
@@ -223,6 +273,16 @@ class Pixer:
                 notes = None
             _pixer.remember_shown(current, width, height, frame, notes)
         return update
+
+    def _check_battery(self) -> None:
+        """Raise LowBattery below min_battery, reading the battery at most every BATTERY_REUSE seconds."""
+        if self.min_battery is None:
+            return
+        now = time.monotonic()
+        if self._battery is None or now - self._battery[0] >= BATTERY_REUSE:
+            self._battery = (now, _pixer.read_battery(self.host, self.port))
+        if self._battery[1] < self.min_battery:
+            raise LowBattery(self._battery[1], self.min_battery)
 
     def _due(self, shown: Shown) -> bool:
         """Whether a flash-free update should redraw the whole panel with a flash instead."""
