@@ -55,7 +55,7 @@ The full wire format is documented in [PROTOCOL.md](PROTOCOL.md).
 
 <p align="center">
   <img src="misc/images/architecture.png" width="900"
-       alt="Architecture: a Raspberry Pi runs pixer_web.py, cron jobs for the English, GitHub Trending and Hacker News cards, and pixer_upload.py, which sends every image to the frame over TCP port 6000; a Mac mini provides Ollama and an HTTPS proxy to GitHub and Hacker News">
+       alt="Architecture: a Raspberry Pi runs pixer_web.py, cron jobs for the English, GitHub Trending and Hacker News cards, and pixer_upload.py, which sends every image to the frame over TCP port 6000; a Mac mini provides llama.cpp and an HTTPS proxy to GitHub and Hacker News">
 </p>
 
 `pixer_upload.py` is the only part that talks to the frame; everything else
@@ -73,7 +73,7 @@ computer. The setup above adds a small always-on computer, here a Raspberry Pi
   30 minutes from 19:00 to 22:30. All of them render HTML to a 1872 x 1404 PNG
   with headless Chromium.
 - The Trending and Hacker News cards need the internet, reached here through
-  an HTTPS proxy, and an Ollama server to summarise each README or comment
+  an HTTPS proxy, and a local LLM server (llama.cpp or Ollama) to summarise each README or comment
   thread; both run on a Mac mini.
 - Every upload on the Pi takes the same lock file in `/tmp`, so a phone photo
   and a scheduled card never reach the frame at the same time.
@@ -408,37 +408,38 @@ were written for this project.
 
 `misc/github_trending.py` puts today's top ten
 [GitHub Trending](https://github.com/trending) projects on the frame, one per
-card. Each project's README goes to an [Ollama](https://ollama.com) server,
+card. Each project's README goes to an OpenAI-compatible LLM server (such as
+[llama.cpp](https://github.com/ggml-org/llama.cpp) or [Ollama](https://ollama.com)),
 which writes a one-line Chinese summary and two or three points. `prepare`
 renders the day's cards into a folder; `next` prints the next card's path and
 cycles through them:
 
 ```bash
-python3 misc/github_trending.py prepare ~/trending --ollama http://10.1.7.106:11434
+python3 misc/github_trending.py prepare ~/trending --llm http://10.1.7.106:8080
 python3 pixer_upload.py "$(python3 misc/github_trending.py next ~/trending)" \
   --host 10.1.7.102 --min-battery 20
 ```
 
-The model defaults to `gemma4:12b`; `--model` picks another. A project whose
+The model defaults to `qwen4-35b-a3b`; `--model` picks another. A project whose
 README or summary fails shows its GitHub description instead, and a failed
 `prepare` keeps the previous day's cards. GitHub has no API for Trending, so
 the script reads the web page; if GitHub changes the page, `prepare` stops with
 an error. Requests honour the proxy variables; if GitHub needs a proxy, set
-only `HTTPS_PROXY`, or add the Ollama host to `NO_PROXY`, so the README does
-not travel to Ollama through the proxy.
+only `HTTPS_PROXY`, or add the LLM host to `NO_PROXY`, so the README does
+not travel to the LLM server through the proxy.
 
 ### Rotate Hacker News in the evening
 
 `misc/hacker_news.py` works the same way for
 [Hacker News](https://news.ycombinator.com). `prepare` takes the 30 stories on
 the front page, highest score first, and sends each story with its first few
-comments to Ollama, which writes a Chinese title, one line on what happened
+comments to the LLM server, which writes a Chinese title, one line on what happened
 and two or three views from the comments. It keeps the first eight stories
 about software, hardware or science, and skips the rest along with stories
 that have too few comments or whose summary fails:
 
 ```bash
-python3 misc/hacker_news.py prepare ~/hn --ollama http://10.1.7.106:11434
+python3 misc/hacker_news.py prepare ~/hn --llm http://10.1.7.106:8080
 python3 pixer_upload.py "$(python3 misc/hacker_news.py next ~/hn)" \
   --host 10.1.7.102 --min-battery 20
 ```
@@ -452,14 +453,14 @@ applies here too.
 ### Learn English from last night's news
 
 `misc/news_english.py` reads the `cards.json` that `hacker_news.py prepare`
-writes and asks Ollama for one sentence a colleague would say at work about
+writes and asks the LLM for one sentence a colleague would say at work about
 one of those stories: the situation in Chinese, the sentence, its meaning and
 one phrase to remember. It renders the card like the daily English card. When
 the cards are not from last night, or no story fits, it exits with status 1,
 so the daily English card can show instead:
 
 ```bash
-{ python3 misc/news_english.py ~/hn/cards.json -o /tmp/english.png --ollama http://10.1.7.106:11434 ||
+{ python3 misc/news_english.py ~/hn/cards.json -o /tmp/english.png --llm http://10.1.7.106:8080 ||
   python3 misc/daily_english.py card misc/english/work-*.json -o /tmp/english.png; } &&
   python3 pixer_upload.py /tmp/english.png --host 10.1.7.102 --min-battery 20
 ```
@@ -478,7 +479,7 @@ status 1 when there is nothing new, so the rotation shows its usual card.
 `take` offers it again, so a skipped or failed upload loses nothing:
 
 ```bash
-python3 misc/inbox_board.py poll ~/inbox --ollama http://10.1.7.106:11434
+python3 misc/inbox_board.py poll ~/inbox --llm http://10.1.7.106:8080
 card=$(python3 misc/inbox_board.py take ~/inbox || python3 misc/github_trending.py next ~/trending) &&
   python3 pixer_upload.py "$card" --host 10.1.7.102 --min-battery 20 &&
   python3 misc/inbox_board.py done ~/inbox "$card"
@@ -510,7 +511,7 @@ Put the credentials in `~/.config/pixer`, readable only by you
   stays until you open its channel, and a mention in a thread is missed once
   you have opened its channel.
 
-The card shows each sender with one Chinese line from Ollama. When the subject
+The card shows each sender with one Chinese line from the LLM. When the subject
 or body mentions a code, a password, a bank or an amount of money, the card
 shows only the sender and a notice, and that mail never goes to the model.
 The check is a word list, so it can miss a code that is not labelled as one.

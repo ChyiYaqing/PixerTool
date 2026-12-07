@@ -43,14 +43,14 @@ python3 pixer_upload.py photo.jpg
 
 <p align="center">
   <img src="misc/images/architecture.png" width="900"
-       alt="整体架构：树莓派运行 pixer_web.py、每日英语/GitHub Trending/Hacker News 定时任务以及通过 TCP 6000 端口向相框传图的 pixer_upload.py；Mac mini 提供 Ollama 与访问 GitHub/Hacker News 的 HTTPS 代理">
+       alt="整体架构：树莓派运行 pixer_web.py、每日英语/GitHub Trending/Hacker News 定时任务以及通过 TCP 6000 端口向相框传图的 pixer_upload.py；Mac mini 提供 llama.cpp 与访问 GitHub/Hacker News 的 HTTPS 代理">
 </p>
 
 只有 `pixer_upload.py` 直接与相框通信，其余组件都只负责生成图片再交给它上传。单独使用时，它在任意 Mac 或 Linux 电脑上都能运行。上图是一套配合常开小主机（这里用树莓派 3B+）的部署方案：
 
 - `pixer_web.py` 开机自启，同一 Wi-Fi 下的手机随时可以往相框发照片。
 - cron 在 07:30 渲染[每日英语卡片](#每日英语卡片)（条件满足时优先使用[从昨晚的新闻学英语](#从昨晚的新闻学英语)），08:40 准备 [GitHub Trending](#轮播-github-trending) 卡片，并在 09:00 至 18:50 间每 10 分钟轮播下一张；18:40 准备 [Hacker News](#晚间轮播-hacker-news) 卡片，并在 19:00 至 22:30 间每 30 分钟轮播下一张。所有卡片均通过无头 Chromium 将 HTML 渲染为 1872 × 1404 的 PNG。
-- Trending 和 Hacker News 卡片需要联网（此处经由 HTTPS 代理访问）并调用 Ollama 总结项目 README 或评论区，这两项服务都运行在 Mac mini 上。
+- Trending 和 Hacker News 卡片需要联网（此处经由 HTTPS 代理访问）并调用本地 LLM 服务（llama.cpp 或 Ollama）总结项目 README 或评论区，这两项服务都运行在 Mac mini 上。
 - 树莓派上每次上传都会获取 `/tmp` 下的同一个锁文件，确保手机传图与定时卡片不会同时发往相框。
 
 架构图源文件位于 `misc/images/architecture.drawio`。在 [draw.io](https://www.drawio.com) 中编辑后，可用以下命令导出 PNG：
@@ -265,22 +265,22 @@ python3 misc/daily_english.py extract episode.srt
 
 ### 轮播 GitHub Trending
 
-`misc/github_trending.py` 会把当天 [GitHub Trending](https://github.com/trending) 前十个项目制作成卡片轮播展示。脚本会把每个项目的 README 发给 [Ollama](https://ollama.com) 生成一句话中文总结和两三条要点。`prepare` 负责把当天卡片渲染到目录中，`next` 负责输出下一张卡片路径并循环轮转：
+`misc/github_trending.py` 会把当天 [GitHub Trending](https://github.com/trending) 前十个项目制作成卡片轮播展示。脚本会把每个项目的 README 发给 OpenAI 兼容的本地 LLM 服务（如 [llama.cpp](https://github.com/ggml-org/llama.cpp) 或 [Ollama](https://ollama.com)）生成一句话中文总结和两三条要点。`prepare` 负责把当天卡片渲染到目录中，`next` 负责输出下一张卡片路径并循环轮转：
 
 ```bash
-python3 misc/github_trending.py prepare ~/trending --ollama http://10.1.7.106:11434
+python3 misc/github_trending.py prepare ~/trending --llm http://10.1.7.106:8080
 python3 pixer_upload.py "$(python3 misc/github_trending.py next ~/trending)" \
   --host 10.1.7.102 --min-battery 20
 ```
 
-默认模型为 `gemma4:12b`，可用 `--model` 指定其他模型。如果某个项目的 README 读取或总结失败，会回退显示项目原本的 GitHub 简介；如果整个 `prepare` 失败，则会保留前一天的卡片。GitHub 没有官方 Trending API，脚本直接解析网页，若页面改版则 `prepare` 会报错退出。网络请求遵守系统代理环境变量：如果访问 GitHub 需要代理，请只设置 `HTTPS_PROXY`，或把 Ollama 主机加入 `NO_PROXY`，避免把 README 发往 Ollama 时绕行代理。
+默认模型为 `qwen4-35b-a3b`，可用 `--model` 指定其他模型。如果某个项目的 README 读取或总结失败，会回退显示项目原本的 GitHub 简介；如果整个 `prepare` 失败，则会保留前一天的卡片。GitHub 没有官方 Trending API，脚本直接解析网页，若页面改版则 `prepare` 会报错退出。网络请求遵守系统代理环境变量：如果访问 GitHub 需要代理，请只设置 `HTTPS_PROXY`，或把 LLM 主机加入 `NO_PROXY`，避免把 README 发往 LLM 服务时绕行代理。
 
 ### 晚间轮播 Hacker News
 
-`misc/hacker_news.py` 以同样的方式处理 [Hacker News](https://news.ycombinator.com)。`prepare` 会按分数从高到低拉取首页 30 条帖子，将每条帖子和前几条热门评论交给 Ollama，生成中文标题、事件概述和两三条评论区观点。脚本会保留前 8 条与软件、硬件或科学相关的条目，跳过其余主题以及评论过少或总结失败的条目：
+`misc/hacker_news.py` 以同样的方式处理 [Hacker News](https://news.ycombinator.com)。`prepare` 会按分数从高到低拉取首页 30 条帖子，将每条帖子和前几条热门评论交给 LLM，生成中文标题、事件概述和两三条评论区观点。脚本会保留前 8 条与软件、硬件或科学相关的条目，跳过其余主题以及评论过少或总结失败的条目：
 
 ```bash
-python3 misc/hacker_news.py prepare ~/hn --ollama http://10.1.7.106:11434
+python3 misc/hacker_news.py prepare ~/hn --llm http://10.1.7.106:8080
 python3 pixer_upload.py "$(python3 misc/hacker_news.py next ~/hn)" \
   --host 10.1.7.102 --min-battery 20
 ```
@@ -289,10 +289,10 @@ python3 pixer_upload.py "$(python3 misc/hacker_news.py next ~/hn)" \
 
 ### 从昨晚的新闻学英语
 
-`misc/news_english.py` 读取 `hacker_news.py prepare` 生成的 `cards.json`，让 Ollama 挑出其中一条新闻，生成一句职场同事可能会说的话，包含中文场景说明、英文原句、中文含义和一个值得记住的短语，并按每日英语卡片的样式渲染。如果卡片不是昨晚生成的，或没有合适的话题，它会以状态码 1 退出，方便回退展示常规的每日英语卡片：
+`misc/news_english.py` 读取 `hacker_news.py prepare` 生成的 `cards.json`，让 LLM 挑出其中一条新闻，生成一句职场同事可能会说的话，包含中文场景说明、英文原句、中文含义和一个值得记住的短语，并按每日英语卡片的样式渲染。如果卡片不是昨晚生成的，或没有合适的话题，它会以状态码 1 退出，方便回退展示常规的每日英语卡片：
 
 ```bash
-{ python3 misc/news_english.py ~/hn/cards.json -o /tmp/english.png --ollama http://10.1.7.106:11434 ||
+{ python3 misc/news_english.py ~/hn/cards.json -o /tmp/english.png --llm http://10.1.7.106:8080 ||
   python3 misc/daily_english.py card misc/english/work-*.json -o /tmp/english.png; } &&
   python3 pixer_upload.py /tmp/english.png --host 10.1.7.102 --min-battery 20
 ```
@@ -304,7 +304,7 @@ python3 pixer_upload.py "$(python3 misc/hacker_news.py next ~/hn)" \
 `misc/inbox_board.py` 可以将未读的 Gmail、GitHub 和 Mattermost 通知汇总成一张卡片，临时替代下一轮轮播卡片。`poll` 负责拉取通知并在有新内容时渲染卡片；`take` 输出待展示卡片的路径，无新通知时以状态码 1 退出从而继续正常轮播；`done` 在上传成功后撤下卡片，在此之前每次 `take` 都会继续提供该卡片，确保跳过或失败的上传不会漏掉提醒：
 
 ```bash
-python3 misc/inbox_board.py poll ~/inbox --ollama http://10.1.7.106:11434
+python3 misc/inbox_board.py poll ~/inbox --llm http://10.1.7.106:8080
 card=$(python3 misc/inbox_board.py take ~/inbox || python3 misc/github_trending.py next ~/trending) &&
   python3 pixer_upload.py "$card" --host 10.1.7.102 --min-battery 20 &&
   python3 misc/inbox_board.py done ~/inbox "$card"
@@ -316,9 +316,9 @@ card=$(python3 misc/inbox_board.py take ~/inbox || python3 misc/github_trending.
 
 - `gmail`：第一行填邮箱地址，第二行填 Google [应用专用密码](https://myaccount.google.com/apppasswords)。脚本通过 IMAP 读取主收件箱（Primary）最近两天的未读邮件，并保持未读状态。若 993 端口被封锁，可设置支持 `CONNECT` 的 HTTP 代理 `HTTPS_PROXY`，IMAP 会与 GitHub 请求一样走代理连接。
 - `github-token`：仅勾选 `notifications` 权限的 Classic Personal Access Token（Fine-grained token 无法读取通知）。
-- `mattermost`：第一行填服务器 URL，第二行填 [Personal Access Token](https://docs.mattermost.com/developer/personal-access-tokens.html)。卡片会展示最近两天的未读私信、群聊消息，以及频道中提及你用户名、`@channel` 或 `@all` 的未读帖子。每条消息直接截取原文开头而不经模型总结，消息内容不会发给 Ollama。设置 `HTTPS_PROXY` 时请求会走代理。未读状态按频道判定：仅在 Threads 视图里点开过的回复仍会留在卡片上，直到你打开对应频道；而打开频道后，其中的 thread 提及也会被视为已读。
+- `mattermost`：第一行填服务器 URL，第二行填 [Personal Access Token](https://docs.mattermost.com/developer/personal-access-tokens.html)。卡片会展示最近两天的未读私信、群聊消息，以及频道中提及你用户名、`@channel` 或 `@all` 的未读帖子。每条消息直接截取原文开头而不经模型总结，消息内容不会发给模型。设置 `HTTPS_PROXY` 时请求会走代理。未读状态按频道判定：仅在 Threads 视图里点开过的回复仍会留在卡片上，直到你打开对应频道；而打开频道后，其中的 thread 提及也会被视为已读。
 
-卡片会为每个发件人显示一行由 Ollama 生成的中文摘要。如果邮件标题或正文包含验证码、密码、银行或金额等敏感词，卡片只会显示发件人与提示，该邮件绝不会发给模型（该检测基于关键词列表，可能漏掉未标明为验证码的数字）。超过 1 MB 的邮件不会下载正文，仅根据标题判断。GitHub 通知最多读取前 50 条，若未读数超出，已读条目可能暂时留在卡片上。磁盘上只保存发件人和卡片上的一行摘要，邮件原文不会落盘或写入日志。在手机上已读的条目会在下次 `poll` 时从卡片移除。
+卡片会为每个发件人显示一行由本地 LLM 生成的中文摘要。如果邮件标题或正文包含验证码、密码、银行或金额等敏感词，卡片只会显示发件人与提示，该邮件绝不会发给模型（该检测基于关键词列表，可能漏掉未标明为验证码的数字）。超过 1 MB 的邮件不会下载正文，仅根据标题判断。GitHub 通知最多读取前 50 条，若未读数超出，已读条目可能暂时留在卡片上。磁盘上只保存发件人和卡片上的一行摘要，邮件原文不会落盘或写入日志。在手机上已读的条目会在下次 `poll` 时从卡片移除。
 
 ### 接入现有 Wi-Fi 网络
 
