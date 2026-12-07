@@ -310,6 +310,11 @@ first picture without sending it.
 On partial firmware each redraw sends an aligned rectangle around everything
 that changed, such as the digits and, at midnight, the date.
 
+![radar.py around Narita: one plane moves at a time, inside a dashed red box](misc/images/radar-demo.gif)
+
+`radar.py` replayed from 4 minutes of recorded Narita flights at the pace measured on the frame, 6 times faster.
+The dashed red box is the rectangle each update sends.
+
 ```sh
 python3 examples/dashboard.py --host FRAME_IP --firmware partial
 python3 examples/notify.py "Build passed" "#42 on main"   # in another terminal

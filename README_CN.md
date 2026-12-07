@@ -206,6 +206,10 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 
 在 partial 固件上，每次重画只发送一个包住全部变化的对齐矩形，比如变化的数字，跨午夜时还包括日期。
 
+![radar.py 显示成田上空的航班：每次只移动一架飞机，红色虚线框是本次刷新的区域](misc/images/radar-demo.gif)
+
+这段动图用成田上空 4 分钟的真实航班数据，按真机实测的刷新节奏重放 `radar.py`，并加速 6 倍。红色虚线框是每次上传的矩形。
+
 ```sh
 python3 examples/dashboard.py --host FRAME_IP --firmware partial
 python3 examples/notify.py "构建完成" "main 上的 #42 已通过"   # 在另一个终端
