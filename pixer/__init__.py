@@ -291,7 +291,8 @@ class Pixer:
 
         waveform is "0" to "9", or "d" for the stock redraw, the only one stock
         firmware knows. region is a rectangle of the image, as the command line's
-        --region, grown to whole blocks; it needs firmware="partial". A whole
+        --region, grown to whole blocks; it needs firmware="partial" and a digit
+        waveform, because "d" fills the whole panel white first. A whole
         picture becomes the shown picture, but after a waveform other than "2" or
         "d" its flash-free count is unknown, so while a limit is on the next
         flash-free show flashes. A region forgets the shown picture, because the
@@ -304,6 +305,10 @@ class Pixer:
         if region is not None:
             if self.firmware != "partial":
                 raise ValueError('a region needs firmware="partial"')
+            if waveform == CLEAN:
+                raise ValueError('a region needs a digit waveform: "d" fills the whole panel white first')
+            if len(region) != 4 or not all(isinstance(value, int) for value in region):
+                raise ValueError("a region is four whole numbers: x, y, width, height")
             if min(region[:2]) < 0 or min(region[2:]) < 1:
                 raise ValueError("a region needs x and y from 0, and a width and height from 1")
         current, width, height = self._frame(image, fit, orientation)
@@ -325,13 +330,14 @@ class Pixer:
         """
         if not (isinstance(slot, int) and slot in _firmware.SLOTS):
             raise ValueError(f"slot must be one of {', '.join(map(str, _firmware.SLOTS))}")
+        stock = bytes(stock)  # a copy, so the image checked is the image written
         _firmware.check_stock(stock)
         image = stock if restore else _firmware.patch(stock)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
             battery = _pixer.read_battery(self.host, self.port)
             if battery < _firmware.MIN_BATTERY:
                 raise LowBattery(battery, _firmware.MIN_BATTERY)
-            _pixer.forget_shown()
+            _pixer.SHOWN_PATH.unlink(missing_ok=True)  # raises if it stays: after the restart a stale copy would skip the redraw
             _firmware.install(image, f"/sys/mcuimg{slot}.bin", self.host, self.port)
 
     def _upload(

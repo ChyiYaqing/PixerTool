@@ -474,6 +474,24 @@ class WifiSetupTests(unittest.TestCase):
         settings = self.socket.sendall.call_args_list[1].args[0]
         self.assertEqual(settings[38:70], b"example-password".ljust(32, b"\x00"))
 
+    def test_cli_checks_the_name_before_asking_for_the_password(self):
+        with unittest.mock.patch.object(pixer_upload.getpass, "getpass") as ask, \
+                unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.assertEqual(pixer_upload.main(["--setup-wifi", "x" * 33]), 1)
+
+        ask.assert_not_called()
+        self.assertIn("Wi-Fi name", errors.getvalue())
+        self.connect.assert_not_called()
+
+    def test_cli_without_a_terminal_asks_for_one_and_sends_nothing(self):
+        for failure in (EOFError(), pixer_upload.getpass.GetPassWarning()):
+            with self.subTest(failure=type(failure).__name__), \
+                    unittest.mock.patch.object(pixer_upload.getpass, "getpass", side_effect=failure), \
+                    unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual(pixer_upload.main(["--setup-wifi", "Home-WiFi"]), 1)
+                self.assertIn("interactive terminal", errors.getvalue())
+        self.connect.assert_not_called()
+
 
 class ScriptedSocket:
     """Answer each command with scripted chunks, then fall silent."""

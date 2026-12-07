@@ -404,6 +404,9 @@ class SendTests(unittest.TestCase):
             ("waveform", {"waveform": "3", "region": pixer.Region(0, 0, 32, 32)}),
             ("partial", {"waveform": "3", "region": pixer.Region(0, 0, 0, 32)}),
             ("partial", {"waveform": "3", "region": pixer.Region(-16, 0, 32, 32)}),
+            ("partial", {"waveform": "3", "region": pixer.Region(0, 20.5, 32, 32)}),
+            ("partial", {"waveform": "3", "region": (0, 0, 32)}),
+            ("partial", {"waveform": "d", "region": pixer.Region(0, 0, 32, 32)}),
             ("partial", {"waveform": "3", "fit": "stretch"}),
             ("partial", {"waveform": "3", "orientation": "upright"}),
         ):
@@ -488,6 +491,25 @@ class FirmwareTests(unittest.TestCase):
                 self.frame.install_firmware(self.STOCK, slot=slot)
                 self.assertEqual(self.install.call_args.args, (b"patched", f"/sys/mcuimg{slot}.bin", "10.0.0.9", 6000))
                 self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+
+    def test_install_forgets_the_shown_picture_before_writing(self):
+        pixer_upload.remember_shown(self.white, WIDTH, HEIGHT, "10.0.0.9:6000")
+        self.install.side_effect = lambda *args: self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+        self.frame.install_firmware(self.STOCK, slot=3)
+        self.install.assert_called_once()
+
+    def test_install_stops_when_the_shown_picture_cannot_be_forgotten(self):
+        stuck = unittest.mock.MagicMock()
+        stuck.unlink.side_effect = PermissionError("read-only")
+        with unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", stuck), self.assertRaises(OSError):
+            self.frame.install_firmware(self.STOCK, slot=3)
+        self.install.assert_not_called()
+
+    def test_install_writes_the_image_it_checked(self):
+        stock = bytearray(self.STOCK)
+        pixer_upload.read_battery.side_effect = lambda *args: stock.__setitem__(0, 0) or 80
+        self.frame.install_firmware(stock, slot=3, restore=True)
+        self.assertEqual(self.install.call_args.args[0], self.STOCK)
 
     def test_install_restores_the_stock_image(self):
         self.frame.install_firmware(self.STOCK, slot=3, restore=True)
