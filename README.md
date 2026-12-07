@@ -304,6 +304,7 @@ first picture without sending it.
 | `clock.py` | A large clock that redraws each minute, or each second with `--seconds` |
 | `dashboard.py` | A clock with the latest notification; `notify.py "title" "body"` queues one from any script |
 | `progress.py` | A progress bar that fills in steps |
+| `radar.py` | Live flights around a place (Narita by default) from adsb.fi's open ADS-B data, on a still coastline map; each update moves one plane, about 0.7 s a 10 KB rectangle on partial firmware |
 | `claude_sessions.py` | What the Claude Code sessions on this computer are doing: the other sessions above, and the followed session's prompts, tool calls and replies, a line each |
 
 On partial firmware each redraw sends an aligned rectangle around everything
