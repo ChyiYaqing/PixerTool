@@ -239,7 +239,7 @@ class UploadHandler(BaseHTTPRequestHandler):
                         "Charge the frame, then send the photo again.",
                     )
             pixer.upload_payload(payload, host, port, progress_stream=io.StringIO())
-            pixer.remember_shown(payload, width, height)
+            pixer.remember_shown(payload, width, height, pixer.frame_id(host, port))
         except (pixer.PixerError, OSError) as exc:
             return HTTPStatus.BAD_GATEWAY, f"The frame did not take the photo: {exc}"
         return HTTPStatus.OK, "The frame received the photo and is redrawing."

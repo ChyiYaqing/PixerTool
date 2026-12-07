@@ -210,6 +210,61 @@ stock. Repeated flash-free updates can leave faint ghosting, so send an
 ordinary upload now and then to clean the panel. `--restore --slot N` puts the
 stock firmware back. [PROTOCOL.md](PROTOCOL.md#display-refresh) has the analysis.
 
+### Update the frame from Python
+
+The `pixer` package lets an app draw its own frames, such as notifications or
+a clock, and send only what changed. Install it with
+`pip install git+https://github.com/ChyiYaqing/PixerTool`. Pillow is not
+required, but any image with `size`, `convert("RGB")` and `tobytes()` works.
+
+```python
+from PIL import Image, ImageDraw
+from pixer import Pixer
+
+frame = Pixer("FRAME_IP", firmware="partial")
+image = Image.new("L", (1872, 1404), 255)
+ImageDraw.Draw(image).text((1300, 40), "12:01", fill=0)
+update = frame.show(image)   # Update(kind="region", region=..., waveform="3", sent=14336)
+frame.show(image, clean=True)  # the stock redraw: white fill, then the flash
+```
+
+`show` compares the frame with the panel's current picture, the copy every
+upload on this computer keeps in `~/.cache/pixer/shown.png`, and sends
+nothing, a rectangle around the change, or the whole frame. Uploads from
+another computer are not noticed, so run every sender for a frame on one
+computer. Name the firmware the frame runs, because the frame reports the same
+version either way: `"stock"` redraws the whole panel with the flash,
+`"waveform"` sends the whole panel, and `"partial"` sends the rectangle. On
+patched firmware a local change redraws without a flash. A new picture, such
+as the first one after starting or a change over half the panel, redraws with
+one flash (waveform 2), which clears the old picture's ghost. Give every
+sender the same address for the frame.
+Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
+`dither="none"` keeps a change where it happened. Error diffusion spread a
+200 x 60 change down to the bottom of the panel.
+
+On a 7.8" frame, a full frame took 5.8 s, a clock digit (14 KB) 2.9 s, and a
+notification box (323 KB) 3.6 s, without a flash (2026-12-04).
+
+`examples/` holds demos built on it. They need Pillow and a Chinese font
+(`fonts-noto-cjk` on Raspberry Pi OS). Add `--preview out.png` to draw the
+first picture without sending it.
+
+| Demo | What it shows |
+| --- | --- |
+| `clock.py` | A large clock that redraws each minute |
+| `dashboard.py` | A clock with the latest notification; `notify.py "title" "body"` queues one from any script |
+| `progress.py` | A progress bar that fills in steps |
+| `claude_sessions.py` | What the Claude Code sessions on this computer are doing: the other sessions above, and the followed session's prompts, tool calls and replies, a line each |
+
+On partial firmware each redraw sends an aligned rectangle around everything
+that changed, such as the digits and, at midnight, the date.
+
+```sh
+python3 examples/dashboard.py --host FRAME_IP --firmware partial
+python3 examples/notify.py "Build passed" "#42 on main"   # in another terminal
+```
+
 ### Send photos from a phone
 
 `pixer_web.py` serves a small page that anyone on the same network can open on
