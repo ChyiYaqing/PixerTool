@@ -10,8 +10,15 @@ Any other byte redraws with mode 2 and no fill.
 Stock firmware also loads every upload as the whole panel. The patched firmware
 reads the 8-byte file name as a rectangle (x, y, w, h, little-endian 16-bit)
 and loads the pixels into just that area. "imagebin", the name the app sends,
-reads as x >= 2048, which still loads the whole panel. PROTOCOL.md has the
-analysis.
+reads as x >= 2048, which still loads the whole panel.
+
+Between uploads, stock firmware also powers the display controller off, and
+the MCU's deep sleep parks its supply pin (weak pull-down), so the picture in its memory
+fades within seconds. After a refresh the patched firmware keeps the
+controller powered and the MCU awake, and a rectangle sent minutes later still
+lands on the picture shown, unless the frame restarted or lost power in
+between. This costs power: the patch suits a frame kept on USB power.
+PROTOCOL.md has the analysis.
 """
 
 from __future__ import annotations
@@ -101,6 +108,32 @@ PATCHES = (
     (0x3E0A, "adf81a20", "aff30080"),
     # Literal read at 0x200085ea: the area template 0x2001f050 becomes the name.
     (0x3F00, "50f00120", "9c6a0020"),
+    # Display task, 0x2000ae78. Stock cuts the IT8951 supply after each message
+    # unless an upload is in progress, so between uploads the picture in its
+    # memory fades and a later rectangle shows the rest of the panel gray. After
+    # a #MOVE# refresh the supply now stays on. r7 says whether it is on: 0 off,
+    # 1 upload in progress (stock), 2 on after a refresh.
+    # Message 14, an upload cut short: power off, not the #MOVE# tail.
+    #   b     0x2000b054
+    (0x66F0, "9ce0", "b0e0"),
+    # Before waiting, the task clears its busy bit (bit 0, r0 = 0); once every
+    # task is idle the MCU may enter deep sleep, which parks GPIO22 with a weak
+    # pull-down. r1 says
+    # set (1) or clear (0); it is now r7 >> 1, so the bit stays set while r7 is 2.
+    #   lsrs  r1, r7, #1
+    (0x67AC, "0146", "7908"),
+    # Before each message, power on only when r7 is 0.
+    #   cmp   r7, #0
+    #   bne   0x2000afd0
+    (0x67C6, "012f02d0", "002f02d1"),
+    # After the #MOVE# refresh, which ends with the panel power (0x38) off.
+    #   movs  r7, #2
+    #   b     0x2000afaa           ; wait for the next message
+    (0x682C, "002711e0", "0227bce7"),
+    # End of the power-off tail, which runs as stock (skipped while r7 is 1):
+    # then clear r7.
+    #   b     0x2000ae90           ; movs r7, #0; b 0x2000afaa
+    (0x685A, "a6e7", "19e7"),
 )
 
 # sendFile makes the slot it wrote the one the bootloader starts. The frame cannot
