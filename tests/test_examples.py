@@ -23,12 +23,30 @@ class ExampleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             notes = Path(tmp, "notes.jsonl")
             self.run_demo("notify.py", "构建完成", "main 上的 #42 已通过 Thanks!", "--notes", str(notes))
-            for demo in ("clock.py", "progress.py", "dashboard.py"):
-                with self.subTest(demo=demo):
+            for demo, *extra in (("clock.py",), ("clock.py", "--seconds"), ("progress.py",), ("dashboard.py", "--notes", str(notes))):
+                with self.subTest(demo=demo, extra=extra):
                     out = Path(tmp, demo + ".png")
-                    self.run_demo(demo, "--preview", str(out), *(["--notes", str(notes)] * (demo == "dashboard.py")))
+                    self.run_demo(demo, "--preview", str(out), *extra)
                     with Image.open(out) as image:
                         self.assertEqual(image.size, (1872, 1404))
+
+    def test_a_seconds_tick_changes_only_the_seconds(self):
+        from datetime import datetime
+        from types import SimpleNamespace
+
+        from PIL import ImageChops
+
+        sys.path.insert(0, str(EXAMPLES))
+        import clock
+
+        args = SimpleNamespace(seconds=True, font=None)
+        pictures = [clock.render(args, datetime(2026, 12, 7, 10, 51, second)) for second in range(30, 41)]
+        line = ImageChops.invert(pictures[0]).getbbox()
+        for second, (before, after) in enumerate(zip(pictures, pictures[1:]), start=30):
+            with self.subTest(second=second):
+                box = ImageChops.difference(before, after).getbbox()
+                digits = 2 if second == 39 else 1  # 10:51:39 to :40 changes both seconds digits
+                self.assertLess(box[2] - box[0], (line[2] - line[0]) * digits / 6)
 
     def test_a_line_separator_in_a_notification_keeps_the_queue_readable(self):
         import json

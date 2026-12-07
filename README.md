@@ -264,7 +264,10 @@ limit is on, the first update that would be flash-free after one of their
 uploads flashes.
 
 On a 7.8" frame, a full frame took 5.8 s, a clock digit (14 KB) 2.9 s, and a
-notification box (323 KB) 3.6 s, without a flash (2026-12-04).
+notification box (323 KB) 3.6 s, without a flash (2026-12-04). Once the frame
+kept its display controller powered (patch G), a clock's seconds digit
+(36 KB) took 0.6 to 0.9 s and a whole frame with one flash 4.2 s
+(2026-12-07).
 
 `pixer.draw` holds the drawing helpers the demos use. It needs Pillow 10.1 or
 later: `pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`.
@@ -286,7 +289,7 @@ first picture without sending it.
 
 | Demo | What it shows |
 | --- | --- |
-| `clock.py` | A large clock that redraws each minute |
+| `clock.py` | A large clock that redraws each minute, or each second with `--seconds` |
 | `dashboard.py` | A clock with the latest notification; `notify.py "title" "body"` queues one from any script |
 | `progress.py` | A progress bar that fills in steps |
 | `claude_sessions.py` | What the Claude Code sessions on this computer are doing: the other sessions above, and the followed session's prompts, tool calls and replies, a line each |
