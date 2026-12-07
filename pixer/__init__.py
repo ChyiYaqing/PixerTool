@@ -405,5 +405,9 @@ class Pixer:
         width, height = image.size
         if (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE):
             raise ValueError(f"draw the image at 1872x1404 or 1404x1872, not {width}x{height}")
-        levels = _pixer.quantize(image.convert("RGB").tobytes(), width, height, self.dither)
+        plain = image.tobytes() if getattr(image, "mode", None) == "L" else b""
+        if len(plain) == width * height:  # gray already, a byte a pixel, as pixer.draw draws: no per-pixel conversion
+            levels = _pixer.quantize_gray(_pixer.neutral_gray(plain, rounded=self.dither != "app"), width, height, self.dither)
+        else:
+            levels = _pixer.quantize(image.convert("RGB").tobytes(), width, height, self.dither)
         return _pixer.pack_4bit(levels, width, height), width, height

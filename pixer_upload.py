@@ -296,28 +296,19 @@ def pack_4bit(levels: bytes, width: int, height: int) -> bytes:
         raise ValueError("level buffer does not match dimensions")
     if width % 2 != 0 or height % 2 != 0:
         raise ValueError("Pixer image dimensions must be even")
-    packed = bytearray((width * height) // 2)
-    if width > height:
-        half_width = width // 2
-        for row in range(height):
-            source_row = row * width
-            output_row = row * half_width
-            for pair in range(half_width):
-                low_index = source_row + (pair * 2)
-                packed[output_row + pair] = (
-                    levels[low_index] | (levels[low_index + 1] << 4)
-                )
-    else:
-        half_height = height // 2
-        for column in range(width - 1, -1, -1):
-            output_row = (width - 1 - column) * half_height
-            for pair in range(half_height):
-                low_index = column + (width * pair * 2)
-                high_index = low_index + width
-                packed[output_row + pair] = (
-                    levels[low_index] | (levels[high_index] << 4)
-                )
-    return bytes(packed)
+    levels = bytes(levels)
+    if width > height:  # each byte is two pixels of a row, the left one low
+        low, high = levels[0::2], levels[1::2]
+    else:  # each run of height // 2 bytes is one column, from the right, two rows to a byte
+        half = height // 2
+        low, high = bytearray(width * half), bytearray(width * half)
+        for run in range(width):
+            column = width - 1 - run
+            low[run * half:(run + 1) * half] = levels[column::2 * width]
+            high[run * half:(run + 1) * half] = levels[column + width::2 * width]
+    shifted = bytes(high).translate(bytes((level << 4) & 0xFF for level in range(256)))
+    size = width * height // 2
+    return (int.from_bytes(low, "little") | int.from_bytes(shifted, "little")).to_bytes(size, "little")
 
 
 def unpack_4bit(packed: bytes, width: int, height: int) -> bytes:
@@ -398,9 +389,20 @@ def build_payload(
 
 def quantize(rgb: bytes, width: int, height: int, dither: str = "app") -> bytearray:
     """Reduce RGB pixels to the panel's 16 gray levels."""
+    return quantize_gray(rgb_to_gray(rgb, width, height, rounded=dither != "app"), width, height, dither)
+
+
+def quantize_gray(gray: bytes, width: int, height: int, dither: str = "app") -> bytearray:
+    """Reduce gray pixels, as rgb_to_gray gives them for this dither, to the panel's 16 gray levels."""
     if dither == "app":
-        return dither_16_levels(rgb_to_gray(rgb, width, height), width, height)
-    return diffuse_16_levels(rgb_to_gray(rgb, width, height, rounded=True), width, height, dither)
+        return dither_16_levels(gray, width, height)
+    return diffuse_16_levels(gray, width, height, dither)
+
+
+def neutral_gray(values: bytes, rounded: bool = False) -> bytes:
+    """What rgb_to_gray gives for pixels whose red, green and blue are each one of values, without its loop."""
+    bias = 32768 if rounded else 0
+    return values.translate(bytes(((value * 65535) + bias) >> 16 for value in range(256)))
 
 
 class Region(NamedTuple):
