@@ -6,7 +6,7 @@
   done DIR CARD   after CARD was uploaded: if it is such a copy, its items leave the pending list
 
 Mail is read with IMAP and never marked read. Each new message is summarised in one Chinese
-line by Ollama on the LAN. A message that mentions codes, passwords or money shows only its
+line by an LLM server on the LAN. A message that mentions codes, passwords or money shows only its
 sender, by rule and not by the model's judgement. A Mattermost message shows its own first words,
 hidden by the same rule. Logs carry counts, never content.
 """
@@ -34,8 +34,7 @@ import uuid
 from pathlib import Path
 
 from daily_english import CHROME, render
-from github_trending import OLLAMA, get, text
-from hacker_news import MODEL
+from github_trending import LLM, MODEL, chat, get, text
 
 CONFIG = Path.home() / ".config" / "pixer"
 # The Primary tab. Over IMAP it answers only to its internal name: category:primary matches nothing.
@@ -214,17 +213,14 @@ def mattermost_posts(server: str, token: str) -> tuple[list[dict], set[str] | No
     return items, ({i["key"] for i in items} if complete else None)
 
 
-def summarise(mail: dict, ollama: str | None, model: str) -> str:
-    """One Chinese line for a mail; the subject without Ollama or if it fails; a notice if it is sensitive."""
+def summarise(mail: dict, llm: str | None, model: str) -> str:
+    """One Chinese line for a mail; the subject without the LLM or if it fails; a notice if it is sensitive."""
     if mail["sensitive"]:
         return HIDDEN
     summary = ""
-    if ollama:
+    if llm:
         content = json.dumps({"subject": mail["subject"], "body": mail["body"]}, ensure_ascii=False)
-        body = {"model": model, "stream": False, "think": False, "format": SCHEMA, "options": {"temperature": 0.2},
-                "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]}
-        reply = get(f"{ollama}/api/chat", {"Content-Type": "application/json"}, json.dumps(body).encode(), timeout=60)
-        summary = json.loads(json.loads(reply)["message"]["content"])["summary"]
+        summary = chat(llm, model, SYSTEM, content, SCHEMA, timeout=60)["summary"]
         summary = " ".join(summary.split()) if isinstance(summary, str) else ""
     line = " ".join((summary or mail["subject"]).split())  # one line, whatever the model wrote
     # Checked before the cut, so cutting cannot drop the word that marks a code.
@@ -291,7 +287,7 @@ def read_state(directory: Path) -> dict:
     return json.loads(path.read_text()) if path.is_file() else {"seen": [], "pending": []}
 
 
-def poll(directory: Path, config: Path, ollama: str, model: str, chrome: str) -> list[dict]:
+def poll(directory: Path, config: Path, llm: str, model: str, chrome: str) -> list[dict]:
     """Fetch every source; add what is new to the pending card and drop what is no longer unread."""
     items, unread, failures = [], {}, 0
     gmail, token, mm = secret(config / "gmail"), secret(config / "github-token"), secret(config / "mattermost")
@@ -318,10 +314,10 @@ def poll(directory: Path, config: Path, ollama: str, model: str, chrome: str) ->
     for item in new:
         if item["source"] == "Gmail":
             try:
-                item["summary"] = summarise(item, ollama, model)
+                item["summary"] = summarise(item, llm, model)
             except Exception as exc:  # noqa: BLE001  (one failure is enough: use subjects for the rest)
-                print(f"Ollama: no summaries this time ({type(exc).__name__})", file=sys.stderr)
-                ollama = None
+                print(f"LLM: no summaries this time ({type(exc).__name__})", file=sys.stderr)
+                llm = None
                 item["summary"] = summarise(item, None, model)
         for private in ("subject", "body", "sensitive"):
             item.pop(private, None)  # the card needs only its line; subject and body stay off the disk
@@ -387,8 +383,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=CONFIG,
                         help=f"folder with 'gmail' (address and app password), 'github-token' and 'mattermost' "
                              f"(server URL and personal access token) (default: {CONFIG})")
-    parser.add_argument("--ollama", default=OLLAMA, help=f"Ollama server (default: {OLLAMA})")
-    parser.add_argument("--model", default=MODEL, help=f"Ollama model (default: {MODEL})")
+    parser.add_argument("--llm", default=LLM, help=f"OpenAI-compatible LLM server (default: {LLM})")
+    parser.add_argument("--model", default=MODEL, help=f"model name (default: {MODEL})")
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -402,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     args.directory.chmod(0o700)  # senders and summaries: yours alone
     with open(args.directory / ".lock", "w") as lock:
         try:
-            # The commands never interleave. A poll can take minutes (mail, Ollama, Chromium):
+            # The commands never interleave. A poll can take minutes (mail, LLM, Chromium):
             # take does not wait, so the rotation shows its usual card, and a second poll skips its turn.
             # done waits: the card is already on the frame.
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if args.command == "done" else fcntl.LOCK_NB))
@@ -420,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "done":
                 done(args.directory, args.card)
                 return 0
-            new = poll(args.directory, args.config, args.ollama, args.model, args.chrome)
+            new = poll(args.directory, args.config, args.llm, args.model, args.chrome)
             if new:
                 counts = {s: sum(i["source"] == s for i in new) for s in ("Gmail", "GitHub", "Mattermost")}
                 print(" ".join(f"{s} {n}" for s, n in counts.items() if n), "new")  # counts only, no content

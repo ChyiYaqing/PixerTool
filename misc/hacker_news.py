@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show the top Hacker News stories on the frame, each summarised with its comments by Ollama.
+"""Show the top Hacker News stories on the frame, each summarised with its comments by a local LLM.
 
   prepare DIR    fetch the front page, summarise the top stories, render DIR/01.png ...
   next DIR       print the next card's path, cycling through the cards
@@ -17,10 +17,9 @@ import urllib.parse
 from pathlib import Path
 
 from daily_english import CHROME, render
-from github_trending import OLLAMA, get, next_card, swap_in, text
+from github_trending import LLM, MODEL, chat, get, next_card, swap_in, text
 
 API = "https://hacker-news.firebaseio.com/v0"
-MODEL = "gemma4:12b"
 COUNT = 8
 CANDIDATES = 30
 COMMENTS = 6
@@ -85,13 +84,8 @@ def story_prompt(story: dict, said: list[str]) -> str:
     return "<story>\n" + "\n".join(parts) + "\n</story>\n\n" + ASK
 
 
-def summarise(story: dict, said: list[str], ollama: str, model: str) -> dict:
-    body = {
-        "model": model, "stream": False, "think": False, "format": SCHEMA, "options": {"temperature": 0.2},
-        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": story_prompt(story, said)}],
-    }
-    reply = get(f"{ollama}/api/chat", {"Content-Type": "application/json"}, json.dumps(body).encode(), timeout=300)
-    summary = json.loads(json.loads(reply)["message"]["content"])
+def summarise(story: dict, said: list[str], llm: str, model: str) -> dict:
+    summary = chat(llm, model, SYSTEM, story_prompt(story, said), SCHEMA)
     title, what, views = summary.get("title"), summary.get("what"), summary.get("views")
     if not (isinstance(summary.get("tech"), bool) and isinstance(title, str) and isinstance(what, str)
             and isinstance(views, list) and all(isinstance(v, str) for v in views)):
@@ -139,7 +133,7 @@ def card_page(story: dict, rank: int, total: int, day: dt.date, model: str) -> s
     </body></html>"""
 
 
-def prepare(directory: Path, ollama: str, model: str, chrome: str, day: dt.date) -> list[dict]:
+def prepare(directory: Path, llm: str, model: str, chrome: str, day: dt.date) -> list[dict]:
     chosen = []
     for story in top_stories():
         if len(chosen) == COUNT:
@@ -148,7 +142,7 @@ def prepare(directory: Path, ollama: str, model: str, chrome: str, day: dt.date)
             said = comments(story)
             if len(said) < 2:
                 continue  # too little discussion to summarise
-            story["summary"] = summarise(story, said, ollama, model)
+            story["summary"] = summarise(story, said, llm, model)
         except Exception as exc:  # noqa: BLE001
             # A failed comment fetch or a malformed reply skips this story, not the evening's cards.
             print(f"{story.get('title')}: skipped ({exc})", file=sys.stderr)
@@ -172,8 +166,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["prepare", "next"])
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--ollama", default=OLLAMA, help=f"Ollama server (default: {OLLAMA})")
-    parser.add_argument("--model", default=MODEL, help=f"Ollama model (default: {MODEL})")
+    parser.add_argument("--llm", default=LLM, help=f"OpenAI-compatible LLM server (default: {LLM})")
+    parser.add_argument("--model", default=MODEL, help=f"model name (default: {MODEL})")
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -184,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "next":
             print(next_card(args.directory))
             return 0
-        for rank, story in enumerate(prepare(args.directory, args.ollama, args.model, args.chrome, dt.date.today()), 1):
+        for rank, story in enumerate(prepare(args.directory, args.llm, args.model, args.chrome, dt.date.today()), 1):
             print(f"{rank:2} {story['summary']['title']}  ({story['title']})")
         return 0
     except (OSError, ValueError, RuntimeError) as exc:

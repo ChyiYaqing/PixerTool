@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show GitHub Trending on the frame, one project per card, summarised from its README by Ollama.
+"""Show GitHub Trending on the frame, one project per card, summarised from its README by a local LLM.
 
   prepare DIR    fetch today's trending list, summarise each README, render DIR/01.png ...
   next DIR       print the next card's path, cycling through the day's cards
@@ -20,8 +20,8 @@ from pathlib import Path
 from daily_english import CHROME, render
 
 TRENDING = "https://github.com/trending?since=daily"
-OLLAMA = "http://localhost:11434"
-MODEL = "gemma4:12b"
+LLM = "http://localhost:8080"
+MODEL = "qwen4-35b-a3b"
 COUNT = 10
 README_CHARS = 6000
 SCHEMA = {
@@ -83,17 +83,22 @@ def readme(name: str) -> str:
     return clean_readme(raw.decode("utf-8", "replace"))
 
 
-def summarise(readme_text: str, ollama: str, model: str) -> dict:
-    # Without the schema the model tends to critique the README instead of describing the project.
+def chat(llm: str, model: str, system: str, user: str, schema: dict, temperature: float = 0.2,
+         timeout: float = 300):
+    """The JSON reply of an OpenAI-compatible server (llama.cpp, Ollama), constrained to the schema."""
     body = {
-        "model": model, "stream": False, "think": False, "format": SCHEMA, "options": {"temperature": 0.2},
-        "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": f"<readme>\n{readme_text}\n</readme>\n\n{ASK}"},
-        ],
+        "model": model, "temperature": temperature, "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}},
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
-    reply = get(f"{ollama}/api/chat", {"Content-Type": "application/json"}, json.dumps(body).encode(), timeout=300)
-    summary = json.loads(json.loads(reply)["message"]["content"])
+    reply = get(f"{llm.rstrip('/')}/v1/chat/completions", {"Content-Type": "application/json"},
+                json.dumps(body).encode(), timeout)
+    return json.loads(json.loads(reply)["choices"][0]["message"]["content"])
+
+
+def summarise(readme_text: str, llm: str, model: str) -> dict:
+    # Without the schema the model tends to critique the README instead of describing the project.
+    summary = chat(llm, model, SYSTEM, f"<readme>\n{readme_text}\n</readme>\n\n{ASK}", SCHEMA)
     if not isinstance(summary.get("tagline"), str) or not isinstance(summary.get("points"), list):
         raise ValueError("the model's reply does not match the schema")
     points = [p.strip() for p in summary["points"][:3] if p.strip()]
@@ -146,13 +151,13 @@ def card_page(repo: dict, rank: int, total: int, day: dt.date, model: str) -> st
     </body></html>"""
 
 
-def prepare(directory: Path, ollama: str, model: str, chrome: str, day: dt.date) -> list[dict]:
+def prepare(directory: Path, llm: str, model: str, chrome: str, day: dt.date) -> list[dict]:
     repos = parse_trending(get(TRENDING).decode("utf-8"))[:COUNT]
     for repo in repos:
         try:
-            repo["summary"] = summarise(readme(repo["name"]), ollama, model)
+            repo["summary"] = summarise(readme(repo["name"]), llm, model)
         except Exception as exc:  # noqa: BLE001
-            # Whatever goes wrong for one project (no README, a sleeping Ollama, a malformed
+            # Whatever goes wrong for one project (no README, a sleeping LLM server, a malformed
             # reply) costs that project its summary, not the day its cards.
             print(f"{repo['name']}: no summary ({exc})", file=sys.stderr)
     # Render into a fresh folder, then swap it in, so a failed run keeps the last good cards.
@@ -196,8 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["prepare", "next"])
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--ollama", default=OLLAMA, help=f"Ollama server (default: {OLLAMA})")
-    parser.add_argument("--model", default=MODEL, help=f"Ollama model (default: {MODEL})")
+    parser.add_argument("--llm", default=LLM, help=f"OpenAI-compatible LLM server (default: {LLM})")
+    parser.add_argument("--model", default=MODEL, help=f"model name (default: {MODEL})")
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -208,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "next":
             print(next_card(args.directory))
             return 0
-        for rank, repo in enumerate(prepare(args.directory, args.ollama, args.model, args.chrome, dt.date.today()), 1):
+        for rank, repo in enumerate(prepare(args.directory, args.llm, args.model, args.chrome, dt.date.today()), 1):
             print(f"{rank:2} {repo['name']}: {repo.get('summary', {}).get('tagline', '(no summary)')}")
         return 0
     except (OSError, ValueError, RuntimeError) as exc:

@@ -38,8 +38,8 @@ BARE = """<article class="Box-row">
 </article>"""
 
 
-def ollama_reply(content) -> bytes:
-    return json.dumps({"message": {"content": json.dumps(content, ensure_ascii=False)}}).encode()
+def llm_reply(content) -> bytes:
+    return json.dumps({"choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]}).encode()
 
 
 class ParseTrendingTests(unittest.TestCase):
@@ -74,26 +74,28 @@ class CleanReadmeTests(unittest.TestCase):
 
 class SummariseTests(unittest.TestCase):
     def test_sends_schema_and_returns_trimmed_summary(self):
-        reply = ollama_reply({"tagline": " 一个小工具 ", "points": ["快", " 小 ", "", "多余"]})
+        reply = llm_reply({"tagline": " 一个小工具 ", "points": ["快", " 小 ", "", "多余"]})
         with mock.patch.object(trending, "get", return_value=reply) as get:
-            summary = trending.summarise("README", "http://mini:11434", "gemma4:e4b")
+            summary = trending.summarise("README", "http://mini:8080", "qwen")
         self.assertEqual(summary, {"tagline": "一个小工具", "points": ["快", "小"]})
-        url, _, data = get.call_args.args
-        self.assertEqual(url, "http://mini:11434/api/chat")
+        url, _, data, _ = get.call_args.args
+        self.assertEqual(url, "http://mini:8080/v1/chat/completions")
         sent = json.loads(data)
-        self.assertEqual((sent["model"], sent["format"], sent["stream"]), ("gemma4:e4b", trending.SCHEMA, False))
+        self.assertEqual((sent["model"], sent["temperature"], sent["chat_template_kwargs"],
+                          sent["response_format"]["json_schema"]["schema"]),
+                         ("qwen", 0.2, {"enable_thinking": False}, trending.SCHEMA))
         self.assertIn("<readme>\nREADME\n</readme>", sent["messages"][1]["content"])
 
     def test_points_as_a_string_is_an_error(self):
         # Iterating a string would turn its first characters into three "points".
-        with mock.patch.object(trending, "get", return_value=ollama_reply({"tagline": "x", "points": "快小多"})):
+        with mock.patch.object(trending, "get", return_value=llm_reply({"tagline": "x", "points": "快小多"})):
             with self.assertRaises(ValueError):
-                trending.summarise("README", "http://mini:11434", "m")
+                trending.summarise("README", "http://mini:8080", "m")
 
     def test_empty_summary_is_an_error(self):
-        with mock.patch.object(trending, "get", return_value=ollama_reply({"tagline": " ", "points": ["x"]})):
+        with mock.patch.object(trending, "get", return_value=llm_reply({"tagline": " ", "points": ["x"]})):
             with self.assertRaises(ValueError):
-                trending.summarise("README", "http://mini:11434", "m")
+                trending.summarise("README", "http://mini:8080", "m")
 
 
 class CardPageTests(unittest.TestCase):
@@ -129,7 +131,7 @@ class PrepareTests(unittest.TestCase):
             if "bob" in url:
                 raise OSError("404")
             return b"# alice tool"
-        return ollama_reply({"tagline": "小工具", "points": ["快"]})
+        return llm_reply({"tagline": "小工具", "points": ["快"]})
 
     def test_renders_one_card_per_repo_and_survives_a_missing_readme(self):
         rendered = []
@@ -162,7 +164,7 @@ class PrepareTests(unittest.TestCase):
 
 
     def test_malformed_replies_cost_one_summary(self):
-        replies = iter([ollama_reply({"tagline": None, "points": ["x"]}), b"not json"])
+        replies = iter([llm_reply({"tagline": None, "points": ["x"]}), b"not json"])
 
         def get(url, headers=None, data=None, timeout=30):
             if url == trending.TRENDING:

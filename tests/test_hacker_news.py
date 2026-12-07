@@ -21,12 +21,8 @@ DAY = dt.date(2026, 11, 26)
 SUMMARY = {"tech": True, "title": "标题", "what": "发生了什么", "views": ["观点一", "观点二"]}
 
 
-def ollama_reply(content) -> bytes:
-    return json.dumps({"message": {"content": json.dumps(content, ensure_ascii=False)}}).encode()
-
-
 class FakeHN:
-    """Serves topstories, items and Ollama replies; replies maps a story id to a reply or an exception."""
+    """Serves topstories, items and model replies; replies maps a story id to a reply or an exception."""
 
     def __init__(self, items: dict, top: list, replies: dict | None = None):
         self.items, self.top, self.replies = items, top, replies or {}
@@ -34,15 +30,15 @@ class FakeHN:
     def __call__(self, url, headers=None, data=None, timeout=30):
         if url.endswith("/topstories.json"):
             return json.dumps(self.top).encode()
-        if "/item/" in url:
-            return json.dumps(self.items.get(int(url.rsplit("/", 1)[1].split(".")[0]))).encode()
-        story = json.loads(data)["messages"][1]["content"]
+        return json.dumps(self.items.get(int(url.rsplit("/", 1)[1].split(".")[0]))).encode()
+
+    def chat(self, llm, model, system, story, schema):
         for number, reply in self.replies.items():
             if f"标题：{self.items[number]['title']}" in story:
                 if isinstance(reply, Exception):
                     raise reply
-                return ollama_reply(reply)
-        return ollama_reply(SUMMARY)
+                return reply
+        return SUMMARY
 
 
 def story(number, score, kids=(901, 902), **extra):
@@ -91,27 +87,25 @@ class SummariseTests(unittest.TestCase):
     STORY = {"title": "Show HN: Tool", "url": "https://x.dev", "text": "<p>Body</p>"}
 
     def test_sends_schema_story_and_comments(self):
-        with mock.patch.object(hn, "get", return_value=ollama_reply(
-                {**SUMMARY, "title": " 标题 ", "views": [" 一 ", "", "二", "三", "四"]})) as get:
-            summary = hn.summarise(self.STORY, ["c1", "c2"], "http://mini:11434", "gemma4:e4b")
+        with mock.patch.object(hn, "chat", return_value=
+                {**SUMMARY, "title": " 标题 ", "views": [" 一 ", "", "二", "三", "四"]}) as chat:
+            summary = hn.summarise(self.STORY, ["c1", "c2"], "http://mini:8080", "qwen")
         self.assertEqual(summary, {"tech": True, "title": "标题", "what": "发生了什么", "views": ["一", "二"]})
-        url, _, data = get.call_args.args
-        sent = json.loads(data)
-        self.assertEqual((url, sent["model"], sent["format"]), ("http://mini:11434/api/chat", "gemma4:e4b", hn.SCHEMA))
-        prompt = sent["messages"][1]["content"]
+        llm, model, _, prompt, schema = chat.call_args.args
+        self.assertEqual((llm, model, schema), ("http://mini:8080", "qwen", hn.SCHEMA))
         for part in ("标题：Show HN: Tool", "链接：https://x.dev", "正文：Body", "评论 1：c1", "评论 2：c2"):
             self.assertIn(part, prompt)
 
     def test_reply_off_schema_is_an_error(self):
         for bad in ({**SUMMARY, "tech": "yes"}, {**SUMMARY, "views": "一二三"}, {**SUMMARY, "views": [1, 2]},
                     {**SUMMARY, "title": None}):
-            with self.subTest(bad=bad), mock.patch.object(hn, "get", return_value=ollama_reply(bad)):
+            with self.subTest(bad=bad), mock.patch.object(hn, "chat", return_value=bad):
                 with self.assertRaises(ValueError):
                     hn.summarise(self.STORY, ["c"], "http://o", "m")
 
     def test_empty_summary_is_an_error(self):
         for bad in ({**SUMMARY, "what": " "}, {**SUMMARY, "views": ["观点一", "  "]}):
-            with self.subTest(bad=bad), mock.patch.object(hn, "get", return_value=ollama_reply(bad)):
+            with self.subTest(bad=bad), mock.patch.object(hn, "chat", return_value=bad):
                 with self.assertRaises(ValueError):
                     hn.summarise(self.STORY, ["c"], "http://o", "m")
 
@@ -146,13 +140,14 @@ class PrepareTests(unittest.TestCase):
             self.rendered.append(page)
             out.write_bytes(b"png")
 
-        with mock.patch.object(hn, "get", fake), mock.patch.object(hn, "render", render):
+        with mock.patch.object(hn, "get", fake), mock.patch.object(hn, "chat", fake.chat), \
+                mock.patch.object(hn, "render", render):
             return hn.prepare(self.cards, "http://o", "m", "chrome", DAY)
 
     def test_skips_non_tech_quiet_and_failed_stories(self):
         items = {**COMMENTS, **story(1, 400), **story(2, 300), **story(3, 200, kids=[901]),
                  **story(4, 100), **story(5, 50)}
-        fake = FakeHN(items, [5, 4, 3, 2, 1], {2: {**SUMMARY, "tech": False}, 4: OSError("Ollama asleep")})
+        fake = FakeHN(items, [5, 4, 3, 2, 1], {2: {**SUMMARY, "tech": False}, 4: OSError("LLM asleep")})
         stories = self.run_prepare(fake)
         self.assertEqual([s["id"] for s in stories], [1, 5])  # 2 is politics, 3 has one comment, 4 failed
         self.assertEqual(sorted(p.name for p in self.cards.iterdir()), ["01.png", "02.png", "cards.json"])

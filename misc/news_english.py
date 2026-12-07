@@ -3,7 +3,7 @@
 
   news_english.py CARDS.json -o card.png
 
-Ollama picks a story that leads to a real work situation and writes one sentence a colleague
+A local LLM picks a story that leads to a real work situation and writes one sentence a colleague
 would say in it. It exits 1 when the cards are not from last night or no story fits, so cron
 can fall back to daily_english.py.
 """
@@ -19,8 +19,7 @@ import sys
 from pathlib import Path
 
 from daily_english import CHROME, render
-from github_trending import OLLAMA, get
-from hacker_news import MODEL
+from github_trending import LLM, MODEL, chat
 
 MAX_WORDS = 16
 LOOSE_ENDS = {"a", "an", "the", "our", "my", "your", "their", "to", "of", "for", "and", "we"}
@@ -81,14 +80,9 @@ def usable(pick: dict, total: int) -> bool:
             and phrase.split()[-1].lower() not in LOOSE_ENDS)
 
 
-def choose(stories: list[dict], ollama: str, model: str) -> tuple[dict, dict]:
+def choose(stories: list[dict], llm: str, model: str) -> tuple[dict, dict]:
     """The model's first usable pick, stripped, and the story it came from."""
-    body = {
-        "model": model, "stream": False, "think": False, "format": SCHEMA, "options": {"temperature": 0.4},
-        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": news_prompt(stories)}],
-    }
-    reply = get(f"{ollama}/api/chat", {"Content-Type": "application/json"}, json.dumps(body).encode(), timeout=300)
-    picks = json.loads(json.loads(reply)["message"]["content"]).get("picks")
+    picks = chat(llm, model, SYSTEM, news_prompt(stories), SCHEMA, temperature=0.4).get("picks")
     for pick in picks if isinstance(picks, list) else []:
         if isinstance(pick, dict) and usable(pick, len(stories)):
             pick = {key: value.strip() if isinstance(value, str) else value for key, value in pick.items()}
@@ -132,8 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cards", type=Path, help="cards.json written by hacker_news.py prepare")
     parser.add_argument("-o", "--output", type=Path, default=Path("news-english.png"))
-    parser.add_argument("--ollama", default=OLLAMA, help=f"Ollama server (default: {OLLAMA})")
-    parser.add_argument("--model", default=MODEL, help=f"Ollama model (default: {MODEL})")
+    parser.add_argument("--llm", default=LLM, help=f"OpenAI-compatible LLM server (default: {LLM})")
+    parser.add_argument("--model", default=MODEL, help=f"model name (default: {MODEL})")
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -142,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         day = dt.date.today()
-        pick, story = choose(load_stories(args.cards, day), args.ollama, args.model)
+        pick, story = choose(load_stories(args.cards, day), args.llm, args.model)
         render(card_page(pick, story, day), args.output, args.chrome)
         print(f"{args.output}: {pick['english']}  ({story['title']})")
         return 0
