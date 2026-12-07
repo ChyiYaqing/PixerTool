@@ -422,18 +422,16 @@ class WifiSetupTests(unittest.TestCase):
 
     def setUp(self):
         connection = unittest.mock.patch.object(pixer_upload, "connect_to_pixer")
-        self.socket = connection.start().return_value.__enter__.return_value
+        self.connect = connection.start()
+        self.socket = self.connect.return_value.__enter__.return_value
         self.addCleanup(connection.stop)
-        password = unittest.mock.patch.object(pixer_upload.getpass, "getpass", return_value="example-password")
-        password.start()
-        self.addCleanup(password.stop)
 
     def test_setup_accepts_the_stock_empty_scan_and_25_byte_device_id(self):
         self.socket.makefile.return_value = io.BytesIO(
             self.EMPTY_SCAN + b"#SMAC#" + self.DEVICE_ID
         )
 
-        self.assertEqual(pixer_upload.setup_wifi("Home-WiFi"), self.DEVICE_ID)
+        self.assertEqual(pixer_upload.setup_wifi("Home-WiFi", "example-password"), self.DEVICE_ID)
         scan, settings, acknowledgement = [call.args[0] for call in self.socket.sendall.call_args_list]
         self.assertEqual(scan, b"#SSID#")
         self.assertEqual(len(settings), 134)
@@ -448,7 +446,7 @@ class WifiSetupTests(unittest.TestCase):
         self.socket.makefile.return_value = io.BytesIO(b"00")
 
         with self.assertRaisesRegex(pixer_upload.PixerError, "expected Wi-Fi scan response"):
-            pixer_upload.setup_wifi("Home-WiFi")
+            pixer_upload.setup_wifi("Home-WiFi", "example-password")
 
         self.socket.sendall.assert_called_once_with(b"#SSID#")
 
@@ -456,9 +454,43 @@ class WifiSetupTests(unittest.TestCase):
         self.socket.makefile.return_value = io.BytesIO(self.EMPTY_SCAN + b"#SMAC#short")
 
         with self.assertRaisesRegex(pixer_upload.PixerError, "Wi-Fi setup could not be confirmed"):
-            pixer_upload.setup_wifi("Home-WiFi")
+            pixer_upload.setup_wifi("Home-WiFi", "example-password")
 
         self.assertEqual(self.socket.sendall.call_count, 2)
+
+    def test_setup_refuses_a_short_password_before_connecting(self):
+        with self.assertRaisesRegex(pixer_upload.PixerError, "at least 8 bytes"):
+            pixer_upload.setup_wifi("Home-WiFi", "short")
+
+        self.connect.assert_not_called()
+
+    def test_cli_asks_for_the_password(self):
+        self.socket.makefile.return_value = io.BytesIO(self.EMPTY_SCAN + b"#SMAC#" + self.DEVICE_ID)
+        with unittest.mock.patch.object(pixer_upload.getpass, "getpass", return_value="example-password") as ask, \
+                unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(pixer_upload.main(["--setup-wifi", "Home-WiFi"]), 0)
+
+        self.assertIn("Home-WiFi", ask.call_args.args[0])
+        settings = self.socket.sendall.call_args_list[1].args[0]
+        self.assertEqual(settings[38:70], b"example-password".ljust(32, b"\x00"))
+
+    def test_cli_checks_the_name_before_asking_for_the_password(self):
+        with unittest.mock.patch.object(pixer_upload.getpass, "getpass") as ask, \
+                unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.assertEqual(pixer_upload.main(["--setup-wifi", "x" * 33]), 1)
+
+        ask.assert_not_called()
+        self.assertIn("Wi-Fi name", errors.getvalue())
+        self.connect.assert_not_called()
+
+    def test_cli_without_a_terminal_asks_for_one_and_sends_nothing(self):
+        for failure in (EOFError(), pixer_upload.getpass.GetPassWarning()):
+            with self.subTest(failure=type(failure).__name__), \
+                    unittest.mock.patch.object(pixer_upload.getpass, "getpass", side_effect=failure), \
+                    unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual(pixer_upload.main(["--setup-wifi", "Home-WiFi"]), 1)
+                self.assertIn("interactive terminal", errors.getvalue())
+        self.connect.assert_not_called()
 
 
 class ScriptedSocket:

@@ -1,4 +1,8 @@
+import hashlib
 import io
+import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,9 +13,12 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 import pixer  # noqa: E402
+import pixer_firmware  # noqa: E402
 import pixer_upload  # noqa: E402
 
 WIDTH, HEIGHT = pixer_upload.LANDSCAPE_SIZE
+# The app's firmware is proprietary and stays out of the repository.
+STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
 
 
 class Picture:
@@ -39,6 +46,36 @@ class Picture:
 def frame(picture):
     levels = pixer_upload.quantize(picture.tobytes(), *picture.size, "none")
     return pixer_upload.pack_4bit(levels, *picture.size)
+
+
+class Wire:
+    """Stands in for one connection to the frame: keeps what is sent and acknowledges."""
+
+    def __init__(self):
+        self.sent = bytearray()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def sendall(self, data):
+        self.sent += data
+
+    def settimeout(self, timeout):
+        pass
+
+    def recv(self, size):
+        return b"#end1#"[:size]
+
+    def upload(self):
+        """The name, pixels and waveform of the upload sent."""
+        assert self.sent[:10] == b"#file#0008", self.sent[:26]
+        length = int(self.sent[10:18])
+        move = bytes(self.sent[26 + length :])
+        assert move[:6] == b"#MOVE#" and len(move) == 7, move
+        return bytes(self.sent[18:26]), bytes(self.sent[26 : 26 + length]), move[6:].decode("ascii")
 
 
 class PlanTests(unittest.TestCase):
@@ -210,6 +247,305 @@ class ShowTests(unittest.TestCase):
     def test_firmware_must_be_named(self):
         with self.assertRaises(ValueError):
             pixer.Pixer("10.0.0.9", firmware="patched")
+
+    def test_below_min_battery_nothing_is_sent(self):
+        self.frame.show(Picture())
+        before = pixer.shown_frame("10.0.0.9:6000")
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=19):
+            with self.assertRaises(pixer.LowBattery) as caught:
+                gated.show(Picture().box(0, 0, 32, 32))
+        self.assertEqual((caught.exception.battery, caught.exception.minimum), (19, 20))
+        self.assertEqual(self.upload.call_count, 1)
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000"), before)
+
+    def test_at_min_battery_the_update_is_sent(self):
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=20):
+            self.assertEqual(gated.show(Picture()).kind, "full")
+        self.upload.assert_called_once()
+
+    def test_nothing_to_send_reads_no_battery(self):
+        self.frame.show(Picture())
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery") as read:
+            self.assertEqual(gated.show(Picture()).kind, "none")
+        read.assert_not_called()
+
+    def test_a_battery_reading_serves_five_minutes(self):
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=80) as read, \
+                unittest.mock.patch.object(pixer.time, "monotonic", return_value=1000.0) as clock:
+            gated.show(Picture())
+            clock.return_value = 1299.0
+            gated.show(Picture().box(0, 0, 32, 32))
+            self.assertEqual(read.call_count, 1)
+            clock.return_value = 1300.0
+            gated.show(Picture().box(0, 0, 64, 32))
+            self.assertEqual(read.call_count, 2)
+
+    def test_min_battery_must_be_a_percentage(self):
+        for value in (-1, 101, 50.5, "50"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                pixer.Pixer("10.0.0.9", firmware="partial", min_battery=value)
+        for value in (0, 100, None):
+            pixer.Pixer("10.0.0.9", firmware="partial", min_battery=value)
+
+
+class FrameTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patch = unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_discover_scans_the_named_network(self):
+        frames = {("10.0.0.3", 6001), ("10.0.0.6", 6001)}
+        with unittest.mock.patch.object(pixer_upload, "is_pixer", side_effect=lambda host, port, *_: (host, port) in frames):
+            self.assertEqual(pixer.discover("10.0.0.0/29", port=6001), ["10.0.0.3", "10.0.0.6"])
+
+    def test_discover_defaults_to_this_computer_s_slash_24(self):
+        with unittest.mock.patch.object(pixer_upload, "local_source_address", return_value="10.0.0.5"), \
+                unittest.mock.patch.object(pixer_upload, "is_pixer", side_effect=lambda host, *_: host == "10.0.0.200"):
+            self.assertEqual(pixer.discover(), ["10.0.0.200"])
+
+    def test_discover_refuses_text_that_is_not_a_network(self):
+        with unittest.mock.patch.object(pixer_upload, "is_pixer") as probe:
+            for text in ("10.1.7", "frame.local"):
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    pixer.discover(text)
+        probe.assert_not_called()
+
+    def test_setup_wifi_sends_the_password_and_returns_the_identifier_as_text(self):
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            sock = connect.return_value.__enter__.return_value
+            sock.makefile.return_value = io.BytesIO(b"00" + bytes(32) + b"0" + b"#SMAC#0123456789AB@1234TEST5678")
+            self.assertEqual(pixer.setup_wifi("Home-WiFi", "example-password"), "0123456789AB@1234TEST5678")
+        self.assertEqual(connect.call_args.args[:2], (pixer_upload.DEFAULT_HOST, pixer_upload.DEFAULT_PORT))
+        self.assertIn(b"example-password", sock.sendall.call_args_list[1].args[0])
+
+    def test_ping_asks_at_the_frame_s_address(self):
+        with unittest.mock.patch.object(pixer_upload, "is_pixer", side_effect=lambda host, port, *_: (host, port) == ("10.0.0.9", 6000)):
+            self.assertTrue(pixer.Pixer("10.0.0.9", firmware="partial").ping())
+            self.assertFalse(pixer.Pixer("10.0.0.9", 6001, firmware="partial").ping())
+
+    def test_battery_reads_the_level_in_percent(self):
+        with unittest.mock.patch.object(pixer_upload, "read_status", return_value={"Battery": "85%"}) as status:
+            self.assertEqual(pixer.Pixer("10.0.0.9", firmware="partial").battery(), 85)
+        status.assert_called_once_with("10.0.0.9", 6000)
+
+    def test_ping_and_battery_wait_for_the_frame(self):
+        frame = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+        with unittest.mock.patch.object(pixer_upload, "is_pixer", return_value=True), \
+                unittest.mock.patch.object(pixer_upload, "read_status", return_value={"Battery": "85%"}), \
+                pixer_upload.frame_lock("10.0.0.9", 6000, wait=0):
+            for call in (frame.ping, frame.battery):
+                with self.subTest(call=call.__name__), self.assertRaises(pixer.FrameBusy):
+                    call()
+
+
+class SendTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.wires = []
+
+        def connect(host, port, timeout):
+            self.wires.append(Wire())
+            return self.wires[-1]
+
+        patches = (
+            unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", Path(folder.name) / "shown.png"),
+            unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name)),
+            unittest.mock.patch.object(pixer_upload, "connect_to_pixer", side_effect=connect),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.frame = pixer.Pixer("10.0.0.9", firmware="partial")
+
+    def test_clear_turns_the_whole_panel_white_with_the_stock_redraw(self):
+        white = frame(Picture())
+        self.assertEqual(self.frame.clear(), pixer.Update("full", None, "d", len(white)))
+        self.assertEqual(self.wires[-1].upload(), (b"imagebin", white, "d"))
+        shown = pixer.shown_frame("10.0.0.9:6000")
+        self.assertEqual((shown.picture, shown.fast), (white, 0))
+        self.assertIsNotNone(shown.full_at)
+
+    def test_send_uploads_the_whole_picture_every_time(self):
+        picture = Picture().box(1500, 100, 1700, 160)
+        for _ in range(2):
+            self.assertEqual(self.frame.send(picture, waveform="3"), pixer.Update("full", None, "3", len(frame(picture))))
+        self.assertEqual([wire.upload() for wire in self.wires], [(b"imagebin", frame(picture), "3")] * 2)
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, frame(picture))
+
+    def test_after_a_whole_send_only_a_flash_restarts_the_count(self):
+        counted = pixer.Pixer("10.0.0.9", firmware="partial", full_after=None, full_every=1)
+        for waveform, kind in (("2", "region"), ("d", "region"), ("3", "full")):
+            with self.subTest(waveform=waveform):
+                counted.send(Picture(), waveform=waveform)
+                self.assertEqual(counted.show(Picture().box(0, 0, 32, 32)).kind, kind)
+
+    def test_a_region_send_uploads_only_the_rectangle_and_forgets_the_shown_picture(self):
+        self.frame.show(Picture())
+        picture = Picture().box(10, 20, 40, 60)
+        update = self.frame.send(picture, waveform="3", region=pixer.Region(10, 20, 30, 40))
+        area = pixer.Region(0, 20, 48, 256)
+        self.assertEqual(update, pixer.Update("region", area, "3", 48 * 256 // 2))
+        pixels = pixer_upload.region_bytes(frame(picture), area)
+        self.assertEqual(self.wires[-1].upload(), (struct.pack("<4H", *area), pixels, "3"))
+        self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+
+    def test_send_refuses_what_the_frame_cannot_do(self):
+        for firmware, kwargs in (
+            ("partial", {"waveform": "x"}),
+            ("stock", {"waveform": "3"}),
+            ("waveform", {"waveform": "3", "region": pixer.Region(0, 0, 32, 32)}),
+            ("partial", {"waveform": "3", "region": pixer.Region(0, 0, 0, 32)}),
+            ("partial", {"waveform": "3", "region": pixer.Region(-16, 0, 32, 32)}),
+            ("partial", {"waveform": "3", "region": pixer.Region(0, 20.5, 32, 32)}),
+            ("partial", {"waveform": "3", "region": (0, 0, 32)}),
+            ("partial", {"waveform": "d", "region": pixer.Region(0, 0, 32, 32)}),
+            ("partial", {"waveform": "3", "fit": "stretch"}),
+            ("partial", {"waveform": "3", "orientation": "upright"}),
+        ):
+            with self.subTest(firmware=firmware, **kwargs), self.assertRaises(ValueError):
+                pixer.Pixer("10.0.0.9", firmware=firmware).send(Picture(), **kwargs)
+        self.assertEqual(self.wires, [])
+        pixer.Pixer("10.0.0.9", firmware="stock").send(Picture(), waveform="d")
+        self.assertEqual(len(self.wires), 1)
+
+    def test_show_refuses_an_unknown_fit_or_orientation(self):
+        for kwargs in ({"fit": "stretch"}, {"orientation": "upright"}):
+            with self.subTest(**kwargs), self.assertRaises(ValueError):
+                self.frame.show(Picture(), **kwargs)
+        self.assertEqual(self.wires, [])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_fit_and_orientation_apply_to_a_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            wide = Path(folder) / "wide.png"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=400x200", "-frames:v", "1", str(wide)],
+                check=True,
+            )
+            self.frame.show(wide, fit="contain", orientation="portrait")
+            self.frame.send(wide, waveform="2", fit="contain", orientation="portrait")
+        letterboxed = frame(Picture(1404, 1872).box(0, 585, 1404, 1287))  # 1404 x 702, centred
+        self.assertEqual([wire.upload()[1] for wire in self.wires], [letterboxed, letterboxed])
+
+    def test_below_min_battery_clear_and_send_send_nothing(self):
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=50)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=49):
+            for call in (gated.clear, lambda: gated.send(Picture(), waveform="2")):
+                with self.assertRaises(pixer.LowBattery):
+                    call()
+        self.assertEqual(self.wires, [])
+
+    def test_clear_and_send_wait_for_the_frame(self):
+        busy = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+        with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0):
+            for call in (busy.clear, lambda: busy.send(Picture(), waveform="2")):
+                with self.assertRaises(pixer.FrameBusy):
+                    call()
+        self.assertEqual(self.wires, [])
+
+
+class PatchFirmwareTests(unittest.TestCase):
+    def test_patch_firmware_refuses_an_image_that_is_not_stock(self):
+        with self.assertRaises(pixer.PixerError):
+            pixer.patch_firmware(bytes(pixer_firmware.STOCK_SIZE))
+
+    @unittest.skipUnless(STOCK_PATH.is_file(), "stock pixer.bin not present")
+    def test_patch_firmware_patches_the_stock_image(self):
+        stock = STOCK_PATH.read_bytes()
+        self.assertEqual(pixer.patch_firmware(stock), pixer_firmware.patch(stock))
+
+
+class FirmwareTests(unittest.TestCase):
+    STOCK = b"stock image"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patches = (
+            unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", Path(folder.name) / "shown.png"),
+            unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name)),
+            unittest.mock.patch.object(pixer_upload, "read_battery", return_value=80),
+            unittest.mock.patch.object(pixer_firmware, "install"),
+            unittest.mock.patch.object(pixer_firmware, "STOCK_SHA256", hashlib.sha256(self.STOCK).hexdigest()),
+            unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.install = pixer_firmware.install
+        self.frame = pixer.Pixer("10.0.0.9", firmware="partial")
+        self.white = b"\xff" * (WIDTH * HEIGHT // 2)
+
+    def test_install_writes_the_named_slot_and_forgets_the_shown_picture(self):
+        for slot in pixer_firmware.SLOTS:
+            with self.subTest(slot=slot):
+                pixer_upload.remember_shown(self.white, WIDTH, HEIGHT, "10.0.0.9:6000")
+                self.frame.install_firmware(self.STOCK, slot=slot)
+                self.assertEqual(self.install.call_args.args, (b"patched", f"/sys/mcuimg{slot}.bin", "10.0.0.9", 6000))
+                self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+
+    def test_install_forgets_the_shown_picture_before_writing(self):
+        pixer_upload.remember_shown(self.white, WIDTH, HEIGHT, "10.0.0.9:6000")
+        self.install.side_effect = lambda *args: self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+        self.frame.install_firmware(self.STOCK, slot=3)
+        self.install.assert_called_once()
+
+    def test_install_stops_when_the_shown_picture_cannot_be_forgotten(self):
+        stuck = unittest.mock.MagicMock()
+        stuck.unlink.side_effect = PermissionError("read-only")
+        with unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", stuck), self.assertRaises(OSError):
+            self.frame.install_firmware(self.STOCK, slot=3)
+        self.install.assert_not_called()
+
+    def test_install_writes_the_image_it_checked(self):
+        stock = bytearray(self.STOCK)
+        pixer_upload.read_battery.side_effect = lambda *args: stock.__setitem__(0, 0) or 80
+        self.frame.install_firmware(stock, slot=3, restore=True)
+        self.assertEqual(self.install.call_args.args[0], self.STOCK)
+
+    def test_install_restores_the_stock_image(self):
+        self.frame.install_firmware(self.STOCK, slot=3, restore=True)
+        self.assertEqual(self.install.call_args.args[:2], (self.STOCK, "/sys/mcuimg3.bin"))
+
+    def test_install_refuses_an_image_that_is_not_stock(self):
+        pixer_upload.remember_shown(self.white, WIDTH, HEIGHT, "10.0.0.9:6000")
+        for restore in (False, True):
+            with self.subTest(restore=restore), self.assertRaises(pixer.PixerError):
+                self.frame.install_firmware(b"patched", slot=3, restore=restore)
+        self.install.assert_not_called()
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, self.white)
+
+    def test_install_refuses_a_slot_that_is_not_2_or_3(self):
+        for slot in (1, 4, 2.0, "3"):
+            with self.subTest(slot=slot), self.assertRaises(ValueError):
+                self.frame.install_firmware(self.STOCK, slot=slot)
+        self.install.assert_not_called()
+
+    def test_install_refuses_below_the_firmware_s_minimum_battery(self):
+        pixer_upload.remember_shown(self.white, WIDTH, HEIGHT, "10.0.0.9:6000")
+        pixer_upload.read_battery.return_value = pixer_firmware.MIN_BATTERY - 1
+        with self.assertRaises(pixer.LowBattery) as caught:
+            self.frame.install_firmware(self.STOCK, slot=3)
+        self.assertEqual((caught.exception.battery, caught.exception.minimum), (29, 30))
+        self.install.assert_not_called()
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, self.white)
+        pixer_upload.read_battery.return_value = pixer_firmware.MIN_BATTERY
+        self.frame.install_firmware(self.STOCK, slot=3)
+        self.install.assert_called_once()
+
+    def test_install_waits_for_the_frame(self):
+        busy = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+        with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0), self.assertRaises(pixer.FrameBusy):
+            busy.install_firmware(self.STOCK, slot=3)
+        self.install.assert_not_called()
 
 
 if __name__ == "__main__":

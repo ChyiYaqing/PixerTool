@@ -56,6 +56,8 @@ DIFFUSION_KERNELS = {
     "none": (),
 }
 DITHER_METHODS = ("app", *DIFFUSION_KERNELS)
+FITS = ("cover", "contain")
+ORIENTATIONS = ("auto", "landscape", "portrait")
 # Refuses decompression bombs while allowing 48-megapixel phone photos.
 MAX_PIXELS = 100_000_000
 FFMPEG_TIMEOUT = 60.0
@@ -754,14 +756,8 @@ def wifi_field(value: str, name: str) -> bytes:
     return encoded.ljust(32, b"\x00")
 
 
-def setup_wifi(ssid: str) -> bytes:
+def setup_wifi(ssid: str, password: str) -> bytes:
     ssid_field = wifi_field(ssid, "Wi-Fi name")
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            password = getpass.getpass(f"WPA2 password for {ssid!r}: ")
-    except (EOFError, getpass.GetPassWarning) as exc:
-        raise PixerError("enter the Wi-Fi password in an interactive terminal") from exc
     if len(password.encode("utf-8")) < 8:
         raise PixerError("the WPA2 password must be at least 8 bytes long")
     password_field = wifi_field(password, "Wi-Fi password")
@@ -888,12 +884,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("image", nargs="?", type=Path, help="JPEG, PNG, or other ffmpeg-readable image")
     parser.add_argument("--host", help=f"frame address (default: {DEFAULT_HOST})")
     parser.add_argument("--port", type=tcp_port, default=DEFAULT_PORT)
-    parser.add_argument(
-        "--orientation",
-        choices=("auto", "landscape", "portrait"),
-        default="auto",
-    )
-    parser.add_argument("--fit", choices=("cover", "contain"), default="cover")
+    parser.add_argument("--orientation", choices=ORIENTATIONS, default="auto")
+    parser.add_argument("--fit", choices=FITS, default="cover")
     parser.add_argument(
         "--dither",
         choices=DITHER_METHODS,
@@ -955,7 +947,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise PixerError("--setup-wifi cannot be combined with image conversion")
             if (args.host, args.port) != (DEFAULT_HOST, DEFAULT_PORT):
                 raise PixerError("--setup-wifi requires the frame's default hotspot address")
-            device_id = setup_wifi(args.setup_wifi)
+            wifi_field(args.setup_wifi, "Wi-Fi name")  # before asking for the password
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    password = getpass.getpass(f"WPA2 password for {args.setup_wifi!r}: ")
+            except (EOFError, getpass.GetPassWarning) as exc:
+                raise PixerError("enter the Wi-Fi password in an interactive terminal") from exc
+            device_id = setup_wifi(args.setup_wifi, password)
             print(f"Pixer acknowledged the Wi-Fi settings (ID {device_id!r}).")
             print("Join that network and run --discover to find the frame's IP address.")
             return 0

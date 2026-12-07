@@ -37,11 +37,25 @@ the same lock. An upload from another computer is not noticed, so run every
 sender for a frame on one computer, all with the same address for it. With no
 copy for this frame, as on the first run, the next update sends the whole
 picture.
+
+The package also does what pixer_upload.py and pixer_firmware.py do:
+
+- discover(network=None): the frames that answer on a network, by default this computer's /24.
+- setup_wifi(ssid, password): from the frame's hotspot, join it to a WPA2 network.
+- patch_firmware(stock): the stock MCU image, patched for flash-free and partial updates.
+- Pixer.ping() and Pixer.battery(): whether the frame answers, and its battery level.
+- Pixer.show(path, fit=..., orientation=...): the command line's --fit and --orientation for a file.
+- Pixer.clear(): the whole panel white, with the stock redraw.
+- Pixer.send(image, waveform=..., region=None): the picture or a rectangle of it as given, with that waveform.
+- Pixer.install_firmware(stock, slot=..., restore=False): write the patched (or stock) firmware to the MCU slot
+  the frame is not running. The frame restarts.
+- Pixer(min_battery=...): below it, show, clear, and send raise LowBattery and send nothing.
 """
 
 from __future__ import annotations
 
 import io
+import ipaddress
 import math
 import struct
 import time
@@ -49,18 +63,44 @@ import zlib
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
+import pixer_firmware as _firmware
 import pixer_upload as _pixer
 from pixer_upload import FrameBusy, PixerError, Region
 
-__all__ = ["FIRMWARE", "FrameBusy", "Pixer", "PixerError", "Region", "Shown", "Update", "changed_box", "plan", "shown_frame"]
+__all__ = [
+    "FIRMWARE",
+    "FrameBusy",
+    "LowBattery",
+    "Pixer",
+    "PixerError",
+    "Region",
+    "Shown",
+    "Update",
+    "changed_box",
+    "discover",
+    "patch_firmware",
+    "plan",
+    "setup_wifi",
+    "shown_frame",
+]
 
 FIRMWARE = ("stock", "waveform", "partial")
 FAST = "3"  # no white fill and no flash, for a local change
 REPLACE = "2"  # one flash and no white fill: clears the old picture's ghost
 CLEAN = "d"  # the stock redraw: white fill, then the flash
+WAVEFORMS = (*"0123456789", CLEAN)  # what Pixer.send takes
 PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
 NEW_PICTURE = 0.5  # a change over this share of the panel counts as a new picture
 FULL_AFTER = 1800.0  # seconds: the default for Pixer(full_after=...)
+BATTERY_REUSE = 300.0  # seconds one battery reading serves Pixer(min_battery=...)
+
+
+class LowBattery(PixerError):
+    """Raised when the frame's battery is below the minimum. Nothing was sent."""
+
+    def __init__(self, battery: int, minimum: int) -> None:
+        super().__init__(f"the frame's battery is {battery}%, below {minimum}%; charge the frame")
+        self.battery, self.minimum = battery, minimum
 
 
 class Update(NamedTuple):
@@ -159,6 +199,22 @@ def shown_frame(frame: str) -> Optional[Shown]:
         return None
 
 
+def discover(network: Optional[str] = None, port: int = _pixer.DEFAULT_PORT) -> list[str]:
+    """Frames that answer the greeting on network, such as "10.1.7.0/24"; by default this computer's /24."""
+    scanned = _pixer.local_network() if network is None else ipaddress.IPv4Network(network, strict=False)
+    return _pixer.discover(scanned, port)
+
+
+def setup_wifi(ssid: str, password: str) -> str:
+    """From the frame's own hotspot, join it to the WPA2 network ssid. Returns the frame's device identifier."""
+    return _pixer.setup_wifi(ssid, password).decode("ascii", errors="backslashreplace")
+
+
+def patch_firmware(stock: bytes) -> bytes:
+    """The stock MCU image, pixer.bin from the Pixer! app, patched for flash-free and partial updates."""
+    return _firmware.patch(stock)
+
+
 class Pixer:
     """One frame on the network. Every method holds the frame lock while it talks to it."""
 
@@ -172,6 +228,7 @@ class Pixer:
         lock_wait: float = _pixer.LOCK_WAIT,
         full_after: Optional[float] = FULL_AFTER,
         full_every: Optional[int] = None,
+        min_battery: Optional[int] = None,
     ) -> None:
         if firmware not in FIRMWARE:
             raise ValueError(f"firmware must be one of {', '.join(FIRMWARE)}")
@@ -181,8 +238,11 @@ class Pixer:
             raise ValueError("full_after must be a number of seconds above 0, or None")
         if full_every is not None and not (isinstance(full_every, int) and full_every >= 1):
             raise ValueError("full_every must be a whole number from 1, or None")
+        if min_battery is not None and not (isinstance(min_battery, int) and 0 <= min_battery <= 100):
+            raise ValueError("min_battery must be a whole number from 0 to 100, or None")
         self.host, self.port = host, port
         self.full_after, self.full_every = full_after, full_every
+        self.min_battery, self._battery = min_battery, None  # (time.monotonic(), percent) of the last reading
         self.firmware, self.dither, self.lock_wait = firmware, dither, lock_wait
 
     def status(self) -> dict[str, str]:
@@ -190,22 +250,112 @@ class Pixer:
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
             return _pixer.read_status(self.host, self.port)
 
-    def show(self, image: Union[str, Path, object], *, clean: bool = False) -> Update:
+    def ping(self) -> bool:
+        """Whether a Pixer answers the greeting at this address."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            return _pixer.is_pixer(self.host, self.port)
+
+    def battery(self) -> int:
+        """The battery level, in percent."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            return _pixer.read_battery(self.host, self.port)
+
+    def show(
+        self, image: Union[str, Path, object], *, clean: bool = False, fit: str = "cover", orientation: str = "auto"
+    ) -> Update:
         """Show image: a PIL image at the panel size, in either orientation, or a file path.
 
-        Undithered ("none", the default) keeps a change where it happened, so on
-        partial firmware, once the panel's picture is known, a clock tick sends a
-        small rectangle. Error diffusion spreads it down the panel.
+        fit ("cover" or "contain") and orientation ("auto", "landscape" or
+        "portrait") apply to a file path, as the command line's --fit and
+        --orientation. Undithered ("none", the default) keeps a change where it
+        happened, so on partial firmware, once the panel's picture is known, a
+        clock tick sends a small rectangle. Error diffusion spreads it down the panel.
         """
-        current, width, height = self._frame(image)
+        return self._upload(*self._frame(image, fit, orientation), clean=clean)
+
+    def clear(self) -> Update:
+        """Turn the whole panel white with the stock redraw, kept as the shown picture like show(..., clean=True)."""
+        white = b"\xff" * (PANEL[0] * PANEL[1] // 2)  # level 15, white, in both pixels of every byte
+        return self._upload(white, *PANEL, Update("full", None, CLEAN, len(white)))
+
+    def send(
+        self,
+        image: Union[str, Path, object],
+        *,
+        waveform: str,
+        region: Optional[Region] = None,
+        fit: str = "cover",
+        orientation: str = "auto",
+    ) -> Update:
+        """Send image as given, without comparing it with the panel: the whole picture, or only region.
+
+        waveform is "0" to "9", or "d" for the stock redraw, the only one stock
+        firmware knows. region is a rectangle of the image, as the command line's
+        --region, grown to whole blocks; it needs firmware="partial" and a digit
+        waveform, because "d" fills the whole panel white first. A whole
+        picture becomes the shown picture, but after a waveform other than "2" or
+        "d" its flash-free count is unknown, so while a limit is on the next
+        flash-free show flashes. A region forgets the shown picture, because the
+        rest of the panel is not known to match it.
+        """
+        if waveform not in WAVEFORMS:
+            raise ValueError(f"waveform must be one of {', '.join(WAVEFORMS)}")
+        if self.firmware == "stock" and waveform != CLEAN:
+            raise ValueError('stock firmware ignores the waveform; send with waveform="d"')
+        if region is not None:
+            if self.firmware != "partial":
+                raise ValueError('a region needs firmware="partial"')
+            if waveform == CLEAN:
+                raise ValueError('a region needs a digit waveform: "d" fills the whole panel white first')
+            if len(region) != 4 or not all(isinstance(value, int) for value in region):
+                raise ValueError("a region is four whole numbers: x, y, width, height")
+            if min(region[:2]) < 0 or min(region[2:]) < 1:
+                raise ValueError("a region needs x and y from 0, and a width and height from 1")
+        current, width, height = self._frame(image, fit, orientation)
+        if region is None:
+            return self._upload(current, width, height, Update("full", None, waveform, len(current)))
+        area = _pixer.panel_region(Region(*region), width, height)
+        return self._upload(current, width, height, Update("region", area, waveform, area.width * area.height // 2))
+
+    def install_firmware(self, stock: bytes, *, slot: int, restore: bool = False) -> None:
+        """Write the patched firmware, made from stock, to MCU slot 2 or 3, and restart the frame into it.
+
+        stock is pixer.bin from the Pixer! app; anything else is refused, so
+        only the reviewed patch or, with restore, the stock image itself is written.
+
+        Write only the slot the frame is not running: the one not written last,
+        or 3 if only the Pixer! app has written it. The frame restarts, so the
+        next show sends the whole picture. On the 7.8" frame a restart can drop
+        it off the LAN until a 15 s reset (hold the power button) and setup_wifi.
+        """
+        if not (isinstance(slot, int) and slot in _firmware.SLOTS):
+            raise ValueError(f"slot must be one of {', '.join(map(str, _firmware.SLOTS))}")
+        stock = bytes(stock)  # a copy, so the image checked is the image written
+        _firmware.check_stock(stock)
+        image = stock if restore else _firmware.patch(stock)
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            battery = _pixer.read_battery(self.host, self.port)
+            if battery < _firmware.MIN_BATTERY:
+                raise LowBattery(battery, _firmware.MIN_BATTERY)
+            _pixer.SHOWN_PATH.unlink(missing_ok=True)  # raises if it stays: after the restart a stale copy would skip the redraw
+            _firmware.install(image, f"/sys/mcuimg{slot}.bin", self.host, self.port)
+
+    def _upload(
+        self, current: bytes, width: int, height: int, update: Optional[Update] = None, clean: bool = False
+    ) -> Update:
+        """Send update, or with none the change show plans; then keep current as the shown picture, but not after send's rectangle."""
+        planned = update is None
         frame = _pixer.frame_id(self.host, self.port)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
-            shown = shown_frame(frame)
-            update = plan(shown.picture if shown else None, current, self.firmware, clean)
-            if update.kind == "none":
-                return update
-            if update.waveform == FAST and self._due(shown):
-                update = Update("full", None, REPLACE, len(current))
+            shown = None
+            if planned:
+                shown = shown_frame(frame)
+                update = plan(shown.picture if shown else None, current, self.firmware, clean)
+                if update.kind == "none":
+                    return update
+                if update.waveform == FAST and self._due(shown):
+                    update = Update("full", None, REPLACE, len(current))
+            self._check_battery()
             data = current if update.region is None else _pixer.region_bytes(current, update.region)
             _pixer.upload_payload(
                 data,
@@ -215,14 +365,25 @@ class Pixer:
                 waveform=update.waveform,
                 region=update.region,
             )
-            if update.waveform != FAST:
+            if update.waveform in (REPLACE, CLEAN):
                 notes = {"full-at": repr(time.time()), "fast": "0"}
-            elif shown.full_at is not None:  # FAST needs a known picture, so shown is set
+            elif planned and shown.full_at is not None:  # FAST needs a known picture, so shown is set
                 notes = {"full-at": repr(shown.full_at), "fast": str(shown.fast + 1)}
-            else:  # not counting: Pixer(full_after=None, full_every=None) on a picture from another upload
+            else:  # not counting: send's other waveforms, or show with no limits on a picture from another upload
                 notes = None
-            _pixer.remember_shown(current, width, height, frame, notes)
+            if planned or update.region is None:  # after send's rectangle, the rest of the panel is not known
+                _pixer.remember_shown(current, width, height, frame, notes)
         return update
+
+    def _check_battery(self) -> None:
+        """Raise LowBattery below min_battery, reading the battery at most every BATTERY_REUSE seconds."""
+        if self.min_battery is None:
+            return
+        now = time.monotonic()
+        if self._battery is None or now - self._battery[0] >= BATTERY_REUSE:
+            self._battery = (now, _pixer.read_battery(self.host, self.port))
+        if self._battery[1] < self.min_battery:
+            raise LowBattery(self._battery[1], self.min_battery)
 
     def _due(self, shown: Shown) -> bool:
         """Whether a flash-free update should redraw the whole panel with a flash instead."""
@@ -234,9 +395,13 @@ class Pixer:
             or self.full_every is not None and shown.fast >= self.full_every
         )
 
-    def _frame(self, image: Union[str, Path, object]) -> tuple[bytes, int, int]:
+    def _frame(self, image: Union[str, Path, object], fit: str, orientation: str) -> tuple[bytes, int, int]:
+        if fit not in _pixer.FITS:
+            raise ValueError(f"fit must be one of {', '.join(_pixer.FITS)}")
+        if orientation not in _pixer.ORIENTATIONS:
+            raise ValueError(f"orientation must be one of {', '.join(_pixer.ORIENTATIONS)}")
         if isinstance(image, (str, Path)):
-            return _pixer.build_payload(Path(image), "auto", "cover", self.dither)
+            return _pixer.build_payload(Path(image), orientation, fit, self.dither)
         width, height = image.size
         if (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE):
             raise ValueError(f"draw the image at 1872x1404 or 1404x1872, not {width}x{height}")

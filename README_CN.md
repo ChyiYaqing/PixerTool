@@ -175,6 +175,18 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 
 在 7.8 寸相框上实测：整屏 5.8 秒，时钟的一位数字（14 KB）2.9 秒，一条通知框（323 KB）3.6 秒，全程不闪屏（2026-12-04）。相框改为让显示控制器一直通电（补丁 G）之后，时钟秒数的一位数字（36 KB）0.6 到 0.9 秒，整屏闪一下重画 4.2 秒（2026-12-07）。
 
+这个包也能做 `pixer_upload.py` 和 `pixer_firmware.py` 能做的事：
+
+- `pixer.discover(network=None)`：找出 `network`（比如 `"10.1.7.0/24"`）上应答的相框，默认扫描本机所在的 /24。
+- `pixer.setup_wifi(ssid, password)`：连着相框热点时，让相框加入一个 WPA2 网络，返回相框的设备标识。
+- `pixer.patch_firmware(stock)`：给原厂 MCU 固件打补丁，支持不闪屏和局部刷新。
+- `frame.ping()` 和 `frame.battery()`：相框是否应答，以及电量百分比。
+- `frame.show(path, fit="contain", orientation="portrait")`：对文件使用命令行的 `--fit` 和 `--orientation`。
+- `frame.clear()`：用原厂重画把整屏刷白。
+- `frame.send(image, waveform="3", region=None)`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
+- `frame.install_firmware(stock, slot=3, restore=False)`：用原厂 `pixer.bin` 生成补丁固件（`restore=True` 时直接用原厂固件），写入相框当前没在运行的 MCU 槽位，然后相框重启。其他镜像一律拒绝。7.8 寸相框重启后可能掉出局域网，要长按 15 秒重置并重新 `setup_wifi`。
+- `Pixer("FRAME_IP", firmware="partial", min_battery=20)`：电量低于 20% 时，`show`、`clear` 和 `send` 抛出 `LowBattery`，什么都不发送。
+
 `pixer.draw` 是演示程序用的绘图辅助，需要 Pillow 10.1 或更新版本：`pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`。
 
 - `canvas()`：面板大小的白底灰度图，以及在上面画图用的 `ImageDraw`。
