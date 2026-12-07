@@ -47,7 +47,8 @@ The package also does what pixer_upload.py and pixer_firmware.py do:
 - Pixer.show(path, fit=..., orientation=...): the command line's --fit and --orientation for a file.
 - Pixer.clear(): the whole panel white, with the stock redraw.
 - Pixer.send(image, waveform=..., region=None): the picture or a rectangle of it as given, with that waveform.
-- Pixer.install_firmware(image, slot=...): write the MCU slot the frame is not running. The frame restarts.
+- Pixer.install_firmware(stock, slot=..., restore=False): write the patched (or stock) firmware to the MCU slot
+  the frame is not running. The frame restarts.
 - Pixer(min_battery=...): below it, show, clear, and send raise LowBattery and send nothing.
 """
 
@@ -311,8 +312,11 @@ class Pixer:
         area = _pixer.panel_region(Region(*region), width, height)
         return self._upload(current, width, height, Update("region", area, waveform, area.width * area.height // 2))
 
-    def install_firmware(self, image: bytes, *, slot: int) -> None:
-        """Write image, such as patch_firmware's, to MCU slot 2 or 3, and restart the frame into it.
+    def install_firmware(self, stock: bytes, *, slot: int, restore: bool = False) -> None:
+        """Write the patched firmware, made from stock, to MCU slot 2 or 3, and restart the frame into it.
+
+        stock is pixer.bin from the Pixer! app; anything else is refused, so
+        only the reviewed patch or, with restore, the stock image itself is written.
 
         Write only the slot the frame is not running: the one not written last,
         or 3 if only the Pixer! app has written it. The frame restarts, so the
@@ -321,6 +325,8 @@ class Pixer:
         """
         if not (isinstance(slot, int) and slot in _firmware.SLOTS):
             raise ValueError(f"slot must be one of {', '.join(map(str, _firmware.SLOTS))}")
+        _firmware.check_stock(stock)
+        image = stock if restore else _firmware.patch(stock)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
             battery = _pixer.read_battery(self.host, self.port)
             if battery < _firmware.MIN_BATTERY:

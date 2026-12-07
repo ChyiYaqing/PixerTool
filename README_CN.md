@@ -184,7 +184,7 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 - `frame.show(path, fit="contain", orientation="portrait")`：对文件使用命令行的 `--fit` 和 `--orientation`。
 - `frame.clear()`：用原厂重画把整屏刷白。
 - `frame.send(image, waveform="3", region=None)`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
-- `frame.install_firmware(image, slot=3)`：写入相框当前没在运行的 MCU 槽位，然后相框重启。7.8 寸相框重启后可能掉出局域网，要长按 15 秒重置并重新 `setup_wifi`。
+- `frame.install_firmware(stock, slot=3, restore=False)`：用原厂 `pixer.bin` 生成补丁固件（`restore=True` 时直接用原厂固件），写入相框当前没在运行的 MCU 槽位，然后相框重启。其他镜像一律拒绝。7.8 寸相框重启后可能掉出局域网，要长按 15 秒重置并重新 `setup_wifi`。
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`：电量低于 20% 时，`show`、`clear` 和 `send` 抛出 `LowBattery`，什么都不发送。
 
 `pixer.draw` 是演示程序用的绘图辅助，需要 Pillow 10.1 或更新版本：`pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`。

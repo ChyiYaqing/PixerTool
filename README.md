@@ -278,7 +278,7 @@ The package also does what `pixer_upload.py` and `pixer_firmware.py` do:
 - `frame.show(path, fit="contain", orientation="portrait")`: the command line's `--fit` and `--orientation` for a file.
 - `frame.clear()`: the whole panel white, with the stock redraw.
 - `frame.send(image, waveform="3", region=None)`: the picture or a rectangle of it as given, with that waveform, without comparing it with the panel.
-- `frame.install_firmware(image, slot=3)`: write the MCU slot that the frame is not running. The frame restarts, and a 7.8" frame can drop off the LAN until a 15-second reset and `setup_wifi`.
+- `frame.install_firmware(stock, slot=3, restore=False)`: from the stock `pixer.bin`, write the patched firmware, or with `restore=True` the stock one, to the MCU slot that the frame is not running. Any other image is refused. The frame restarts, and a 7.8" frame can drop off the LAN until a 15-second reset and `setup_wifi`.
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`: below 20%, `show`, `clear`, and `send` raise `LowBattery` and send nothing.
 
 `pixer.draw` holds the drawing helpers the demos use. It needs Pillow 10.1 or
