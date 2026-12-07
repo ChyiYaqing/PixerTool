@@ -56,6 +56,8 @@ DIFFUSION_KERNELS = {
     "none": (),
 }
 DITHER_METHODS = ("app", *DIFFUSION_KERNELS)
+FITS = ("cover", "contain")
+ORIENTATIONS = ("auto", "landscape", "portrait")
 # Refuses decompression bombs while allowing 48-megapixel phone photos.
 MAX_PIXELS = 100_000_000
 FFMPEG_TIMEOUT = 60.0
@@ -882,12 +884,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("image", nargs="?", type=Path, help="JPEG, PNG, or other ffmpeg-readable image")
     parser.add_argument("--host", help=f"frame address (default: {DEFAULT_HOST})")
     parser.add_argument("--port", type=tcp_port, default=DEFAULT_PORT)
-    parser.add_argument(
-        "--orientation",
-        choices=("auto", "landscape", "portrait"),
-        default="auto",
-    )
-    parser.add_argument("--fit", choices=("cover", "contain"), default="cover")
+    parser.add_argument("--orientation", choices=ORIENTATIONS, default="auto")
+    parser.add_argument("--fit", choices=FITS, default="cover")
     parser.add_argument(
         "--dither",
         choices=DITHER_METHODS,

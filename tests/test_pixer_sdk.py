@@ -1,4 +1,7 @@
 import io
+import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -39,6 +42,36 @@ class Picture:
 def frame(picture):
     levels = pixer_upload.quantize(picture.tobytes(), *picture.size, "none")
     return pixer_upload.pack_4bit(levels, *picture.size)
+
+
+class Wire:
+    """Stands in for one connection to the frame: keeps what is sent and acknowledges."""
+
+    def __init__(self):
+        self.sent = bytearray()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def sendall(self, data):
+        self.sent += data
+
+    def settimeout(self, timeout):
+        pass
+
+    def recv(self, size):
+        return b"#end1#"[:size]
+
+    def upload(self):
+        """The name, pixels and waveform of the upload sent."""
+        assert self.sent[:10] == b"#file#0008", self.sent[:26]
+        length = int(self.sent[10:18])
+        move = bytes(self.sent[26 + length :])
+        assert move[:6] == b"#MOVE#" and len(move) == 7, move
+        return bytes(self.sent[18:26]), bytes(self.sent[26 : 26 + length]), move[6:].decode("ascii")
 
 
 class PlanTests(unittest.TestCase):
@@ -306,6 +339,110 @@ class FrameTests(unittest.TestCase):
             for call in (frame.ping, frame.battery):
                 with self.subTest(call=call.__name__), self.assertRaises(pixer.FrameBusy):
                     call()
+
+
+class SendTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.wires = []
+
+        def connect(host, port, timeout):
+            self.wires.append(Wire())
+            return self.wires[-1]
+
+        patches = (
+            unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", Path(folder.name) / "shown.png"),
+            unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name)),
+            unittest.mock.patch.object(pixer_upload, "connect_to_pixer", side_effect=connect),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.frame = pixer.Pixer("10.0.0.9", firmware="partial")
+
+    def test_clear_turns_the_whole_panel_white_with_the_stock_redraw(self):
+        white = frame(Picture())
+        self.assertEqual(self.frame.clear(), pixer.Update("full", None, "d", len(white)))
+        self.assertEqual(self.wires[-1].upload(), (b"imagebin", white, "d"))
+        shown = pixer.shown_frame("10.0.0.9:6000")
+        self.assertEqual((shown.picture, shown.fast), (white, 0))
+        self.assertIsNotNone(shown.full_at)
+
+    def test_send_uploads_the_whole_picture_every_time(self):
+        picture = Picture().box(1500, 100, 1700, 160)
+        for _ in range(2):
+            self.assertEqual(self.frame.send(picture, waveform="3"), pixer.Update("full", None, "3", len(frame(picture))))
+        self.assertEqual([wire.upload() for wire in self.wires], [(b"imagebin", frame(picture), "3")] * 2)
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, frame(picture))
+
+    def test_after_a_whole_send_only_a_flash_restarts_the_count(self):
+        counted = pixer.Pixer("10.0.0.9", firmware="partial", full_after=None, full_every=1)
+        for waveform, kind in (("2", "region"), ("d", "region"), ("3", "full")):
+            with self.subTest(waveform=waveform):
+                counted.send(Picture(), waveform=waveform)
+                self.assertEqual(counted.show(Picture().box(0, 0, 32, 32)).kind, kind)
+
+    def test_a_region_send_uploads_only_the_rectangle_and_forgets_the_shown_picture(self):
+        self.frame.show(Picture())
+        picture = Picture().box(10, 20, 40, 60)
+        update = self.frame.send(picture, waveform="3", region=pixer.Region(10, 20, 30, 40))
+        area = pixer.Region(0, 20, 48, 256)
+        self.assertEqual(update, pixer.Update("region", area, "3", 48 * 256 // 2))
+        pixels = pixer_upload.region_bytes(frame(picture), area)
+        self.assertEqual(self.wires[-1].upload(), (struct.pack("<4H", *area), pixels, "3"))
+        self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+
+    def test_send_refuses_what_the_frame_cannot_do(self):
+        for firmware, kwargs in (
+            ("partial", {"waveform": "x"}),
+            ("stock", {"waveform": "3"}),
+            ("waveform", {"waveform": "3", "region": pixer.Region(0, 0, 32, 32)}),
+            ("partial", {"waveform": "3", "region": pixer.Region(0, 0, 0, 32)}),
+            ("partial", {"waveform": "3", "region": pixer.Region(-16, 0, 32, 32)}),
+            ("partial", {"waveform": "3", "fit": "stretch"}),
+            ("partial", {"waveform": "3", "orientation": "upright"}),
+        ):
+            with self.subTest(firmware=firmware, **kwargs), self.assertRaises(ValueError):
+                pixer.Pixer("10.0.0.9", firmware=firmware).send(Picture(), **kwargs)
+        self.assertEqual(self.wires, [])
+        pixer.Pixer("10.0.0.9", firmware="stock").send(Picture(), waveform="d")
+        self.assertEqual(len(self.wires), 1)
+
+    def test_show_refuses_an_unknown_fit_or_orientation(self):
+        for kwargs in ({"fit": "stretch"}, {"orientation": "upright"}):
+            with self.subTest(**kwargs), self.assertRaises(ValueError):
+                self.frame.show(Picture(), **kwargs)
+        self.assertEqual(self.wires, [])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_fit_and_orientation_apply_to_a_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            wide = Path(folder) / "wide.png"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=400x200", "-frames:v", "1", str(wide)],
+                check=True,
+            )
+            self.frame.show(wide, fit="contain", orientation="portrait")
+            self.frame.send(wide, waveform="2", fit="contain", orientation="portrait")
+        letterboxed = frame(Picture(1404, 1872).box(0, 585, 1404, 1287))  # 1404 x 702, centred
+        self.assertEqual([wire.upload()[1] for wire in self.wires], [letterboxed, letterboxed])
+
+    def test_below_min_battery_clear_and_send_send_nothing(self):
+        gated = pixer.Pixer("10.0.0.9", firmware="partial", min_battery=50)
+        with unittest.mock.patch.object(pixer_upload, "read_battery", return_value=49):
+            for call in (gated.clear, lambda: gated.send(Picture(), waveform="2")):
+                with self.assertRaises(pixer.LowBattery):
+                    call()
+        self.assertEqual(self.wires, [])
+
+    def test_clear_and_send_wait_for_the_frame(self):
+        busy = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+        with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0):
+            for call in (busy.clear, lambda: busy.send(Picture(), waveform="2")):
+                with self.assertRaises(pixer.FrameBusy):
+                    call()
+        self.assertEqual(self.wires, [])
 
 
 if __name__ == "__main__":

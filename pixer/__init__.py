@@ -73,6 +73,7 @@ FIRMWARE = ("stock", "waveform", "partial")
 FAST = "3"  # no white fill and no flash, for a local change
 REPLACE = "2"  # one flash and no white fill: clears the old picture's ghost
 CLEAN = "d"  # the stock redraw: white fill, then the flash
+WAVEFORMS = (*"0123456789", CLEAN)  # what Pixer.send takes
 PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
 NEW_PICTURE = 0.5  # a change over this share of the panel counts as a new picture
 FULL_AFTER = 1800.0  # seconds: the default for Pixer(full_after=...)
@@ -239,22 +240,73 @@ class Pixer:
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
             return _pixer.read_battery(self.host, self.port)
 
-    def show(self, image: Union[str, Path, object], *, clean: bool = False) -> Update:
+    def show(
+        self, image: Union[str, Path, object], *, clean: bool = False, fit: str = "cover", orientation: str = "auto"
+    ) -> Update:
         """Show image: a PIL image at the panel size, in either orientation, or a file path.
 
-        Undithered ("none", the default) keeps a change where it happened, so on
-        partial firmware, once the panel's picture is known, a clock tick sends a
-        small rectangle. Error diffusion spreads it down the panel.
+        fit ("cover" or "contain") and orientation ("auto", "landscape" or
+        "portrait") apply to a file path, as the command line's --fit and
+        --orientation. Undithered ("none", the default) keeps a change where it
+        happened, so on partial firmware, once the panel's picture is known, a
+        clock tick sends a small rectangle. Error diffusion spreads it down the panel.
         """
-        current, width, height = self._frame(image)
+        return self._upload(*self._frame(image, fit, orientation), clean=clean)
+
+    def clear(self) -> Update:
+        """Turn the whole panel white with the stock redraw, kept as the shown picture like show(..., clean=True)."""
+        white = b"\xff" * (PANEL[0] * PANEL[1] // 2)  # level 15, white, in both pixels of every byte
+        return self._upload(white, *PANEL, Update("full", None, CLEAN, len(white)))
+
+    def send(
+        self,
+        image: Union[str, Path, object],
+        *,
+        waveform: str,
+        region: Optional[Region] = None,
+        fit: str = "cover",
+        orientation: str = "auto",
+    ) -> Update:
+        """Send image as given, without comparing it with the panel: the whole picture, or only region.
+
+        waveform is "0" to "9", or "d" for the stock redraw, the only one stock
+        firmware knows. region is a rectangle of the image, as the command line's
+        --region, grown to whole blocks; it needs firmware="partial". A whole
+        picture becomes the shown picture, but after a waveform other than "2" or
+        "d" its flash-free count is unknown, so while a limit is on the next
+        flash-free show flashes. A region forgets the shown picture, because the
+        rest of the panel is not known to match it.
+        """
+        if waveform not in WAVEFORMS:
+            raise ValueError(f"waveform must be one of {', '.join(WAVEFORMS)}")
+        if self.firmware == "stock" and waveform != CLEAN:
+            raise ValueError('stock firmware ignores the waveform; send with waveform="d"')
+        if region is not None:
+            if self.firmware != "partial":
+                raise ValueError('a region needs firmware="partial"')
+            if min(region[:2]) < 0 or min(region[2:]) < 1:
+                raise ValueError("a region needs x and y from 0, and a width and height from 1")
+        current, width, height = self._frame(image, fit, orientation)
+        if region is None:
+            return self._upload(current, width, height, Update("full", None, waveform, len(current)))
+        area = _pixer.panel_region(Region(*region), width, height)
+        return self._upload(current, width, height, Update("region", area, waveform, area.width * area.height // 2))
+
+    def _upload(
+        self, current: bytes, width: int, height: int, update: Optional[Update] = None, clean: bool = False
+    ) -> Update:
+        """Send update, or with none the change show plans; then keep current as the shown picture, but not after send's rectangle."""
+        planned = update is None
         frame = _pixer.frame_id(self.host, self.port)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
-            shown = shown_frame(frame)
-            update = plan(shown.picture if shown else None, current, self.firmware, clean)
-            if update.kind == "none":
-                return update
-            if update.waveform == FAST and self._due(shown):
-                update = Update("full", None, REPLACE, len(current))
+            shown = None
+            if planned:
+                shown = shown_frame(frame)
+                update = plan(shown.picture if shown else None, current, self.firmware, clean)
+                if update.kind == "none":
+                    return update
+                if update.waveform == FAST and self._due(shown):
+                    update = Update("full", None, REPLACE, len(current))
             self._check_battery()
             data = current if update.region is None else _pixer.region_bytes(current, update.region)
             _pixer.upload_payload(
@@ -265,13 +317,14 @@ class Pixer:
                 waveform=update.waveform,
                 region=update.region,
             )
-            if update.waveform != FAST:
+            if update.waveform in (REPLACE, CLEAN):
                 notes = {"full-at": repr(time.time()), "fast": "0"}
-            elif shown.full_at is not None:  # FAST needs a known picture, so shown is set
+            elif planned and shown.full_at is not None:  # FAST needs a known picture, so shown is set
                 notes = {"full-at": repr(shown.full_at), "fast": str(shown.fast + 1)}
-            else:  # not counting: Pixer(full_after=None, full_every=None) on a picture from another upload
+            else:  # not counting: send's other waveforms, or show with no limits on a picture from another upload
                 notes = None
-            _pixer.remember_shown(current, width, height, frame, notes)
+            if planned or update.region is None:  # after send's rectangle, the rest of the panel is not known
+                _pixer.remember_shown(current, width, height, frame, notes)
         return update
 
     def _check_battery(self) -> None:
@@ -294,9 +347,13 @@ class Pixer:
             or self.full_every is not None and shown.fast >= self.full_every
         )
 
-    def _frame(self, image: Union[str, Path, object]) -> tuple[bytes, int, int]:
+    def _frame(self, image: Union[str, Path, object], fit: str, orientation: str) -> tuple[bytes, int, int]:
+        if fit not in _pixer.FITS:
+            raise ValueError(f"fit must be one of {', '.join(_pixer.FITS)}")
+        if orientation not in _pixer.ORIENTATIONS:
+            raise ValueError(f"orientation must be one of {', '.join(_pixer.ORIENTATIONS)}")
         if isinstance(image, (str, Path)):
-            return _pixer.build_payload(Path(image), "auto", "cover", self.dither)
+            return _pixer.build_payload(Path(image), orientation, fit, self.dither)
         width, height = image.size
         if (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE):
             raise ValueError(f"draw the image at 1872x1404 or 1404x1872, not {width}x{height}")
