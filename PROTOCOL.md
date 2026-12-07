@@ -149,9 +149,10 @@ string searches could not:
 So with stock firmware every upload refreshes the whole panel with a flash, and
 no network command changes that.
 
-`pixer_firmware.py` patches 101 bytes of the stock image: 58 for the waveform and 43 for the partial load described below. The `#MOVE#` byte then
-reaches the display routine. For `d`, what the app and PixerTool send, the
-routine behaves as stock. A digit skips the white fill and refreshes the whole
+`pixer_firmware.py` patches 110 bytes of the stock image: 58 for the waveform, 43 for the partial load and 9 for the controller power,
+all described below. The `#MOVE#` byte then reaches the display routine. For
+`d`, what the app and PixerTool send, the routine fills the panel white and
+redraws it with GC16, as stock. A digit skips the white fill and refreshes the whole
 area with that waveform mode. The patched image is installed with the app's own
 `sendFile` path (see below). On stock firmware `--waveform` changes nothing, because the
 byte is ignored. On a 7.8" frame with the patch installed, `#MOVE#3` updated the
@@ -186,6 +187,56 @@ top left, the right way up, and left the rest of the picture unchanged
 uploaded image's coordinates, before its 180-degree rotation. That upload took
 3.8 s against 6.9 s for the whole image, about 1.3 s of each being the
 conversion.
+
+A rectangle only works while the controller still holds the picture around
+it. Between uploads, stock firmware does not keep it. The display task runs its
+power routine after each message; the routine drives GPIO22 low, and the
+IT8951 loses its supply, so its memory fades. The exception is an upload in
+progress: after each block the task marks the upload as running and skips the
+power-off until `#MOVE#`. With the waveform and partial-load patches, which keep
+that power logic, on a 7.8" frame a rectangle sent 3 s after a whole picture landed
+cleanly, but after 10 s the rest of the panel showed light gray, after 30 s
+darker gray and after about a minute two flat grays. A rectangle whose blocks
+were spread over a minute, and later over ten minutes, so the supply stayed
+on within one upload, showed correctly (checked by eye, 2026-12-04 and
+2026-12-07).
+
+Keeping the supply on is not enough by itself. Before it waits, each task
+clears its bit in a busy word. When every bit is clear, the idle hook hands
+over to TI's power framework, which may put the CC3200 into low-power deep
+sleep (LPDS). The firmware's pin parking table sets GPIO22 (the supply) and
+GPIO30 to high impedance with a weak pull-down for LPDS, and waking does not
+restore their earlier high level. The IT8951 supply rail itself has not been
+measured. Stock firmware runs the whole power-on routine before each message that
+arrives with the supply off, so it never depends on what happened during
+sleep. The network task keeps its
+bit set while a connection is open, so the slow uploads above never let the
+MCU sleep. A first version of the patch kept the supply on after a refresh
+but still let the MCU sleep, and skipped the power-on routine. After 2 minutes
+idle, the next upload got no acknowledgement, the panel did not change, and
+the frame stopped answering until a 15-second reset. Most likely the
+controller lost its state during sleep, and the MCU then waited forever for
+it to report ready.
+
+The patch keeps the supply on after a `#MOVE#` refresh, and only then. The
+display task's flag for the supply gets a third value: 0 off, 1 upload in
+progress (stock), 2 on after a refresh. While the flag is 2, the task keeps
+its busy bit set, so the normal idle path cannot put the MCU to sleep. A
+refresh that completes normally sends `LD_IMG_END`, waits for the LUT engine
+to go idle, and then turns the panel drive power (`0x0038`) off, so the
+controller is left with no transfer open. Other messages end as stock: an
+upload cut short (message 14) always powers off, and the factory pattern
+commands, the IT8951 update and the `temp` query power off unless an upload
+is in progress. The `reset` command and some Wi-Fi disconnect paths put the
+MCU into hibernation directly, whatever the flag says. After any of these, and
+after a restart, the controller's picture can no longer be trusted, and the
+protocol has no way to report it: send a whole picture before the next
+rectangle. On a 7.8" frame with the patch, a whole picture followed by a
+`--waveform 3` rectangle after 2 minutes, and again after 10 minutes, of idle
+time landed cleanly, with the rest of the picture intact (checked by eye,
+2026-12-07). While a picture is held, the MCU does not sleep and the
+controller stays powered, so the frame draws more current. This has not been
+measured, and the patch suits a frame kept on USB power.
 
 ## MCU firmware update
 
