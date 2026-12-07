@@ -68,6 +68,35 @@ class PixerEncodingTests(unittest.TestCase):
         packed = pixer_upload.pack_4bit(levels, 2, 4)
         self.assertEqual(packed, bytes([0x31, 0x75, 0x20, 0x64]))
 
+    def test_packing_matches_the_app_s_pixel_loop_at_any_size(self):
+        def app_packing(levels, width, height):  # the Android app's loop, pixel by pixel
+            packed = bytearray(width * height // 2)
+            if width > height:
+                for index in range(len(packed)):
+                    packed[index] = levels[2 * index] | (levels[2 * index + 1] << 4)
+            else:
+                half = height // 2
+                for column in range(width - 1, -1, -1):
+                    for pair in range(half):
+                        low = column + width * pair * 2
+                        packed[(width - 1 - column) * half + pair] = levels[low] | (levels[low + width] << 4)
+            return bytes(packed)
+
+        random = __import__("random").Random(7)
+        for width, height in ((64, 48), (48, 64), (1872, 2), (2, 1872)):
+            with self.subTest(size=(width, height)):
+                levels = bytes(random.randrange(16) for _ in range(width * height))
+                self.assertEqual(pixer_upload.pack_4bit(levels, width, height), app_packing(levels, width, height))
+
+    def test_neutral_gray_is_rgb_to_gray_of_a_gray_pixel(self):
+        values = bytes(range(256))
+        rgb = bytes(value for value in values for _ in range(3))
+        for rounded in (False, True):
+            with self.subTest(rounded=rounded):
+                self.assertEqual(
+                    pixer_upload.neutral_gray(values, rounded), pixer_upload.rgb_to_gray(rgb, 256, 1, rounded)
+                )
+
     def test_protocol_header(self):
         self.assertEqual(
             pixer_upload.file_header(1_314_144),

@@ -43,6 +43,18 @@ class Picture:
         return bytes(rgb)
 
 
+class GrayPicture(Picture):
+    """The same picture as a grayscale PIL image: mode "L", one byte a pixel."""
+
+    mode = "L"
+
+    def convert(self, mode):
+        raise AssertionError("a gray picture needs no conversion")
+
+    def tobytes(self):
+        return bytes(self.gray)
+
+
 def frame(picture):
     levels = pixer_upload.quantize(picture.tobytes(), *picture.size, "none")
     return pixer_upload.pack_4bit(levels, *picture.size)
@@ -161,6 +173,14 @@ class ShowTests(unittest.TestCase):
         self.frame.show(Picture())
         other = pixer.Pixer("10.0.0.10", firmware="partial")
         self.assertEqual(other.show(Picture()).kind, "full")
+
+    def test_a_gray_picture_sends_what_the_same_picture_in_color_sends(self):
+        for gray in (0, 17, 100, 254, 255):
+            with self.subTest(gray=gray):
+                pixer.Pixer(f"10.0.1.{gray}", firmware="partial").show(Picture(gray=gray).box(31, 7, 333, 99, 128))
+                color = self.upload.call_args.args[0]
+                pixer.Pixer(f"10.0.2.{gray}", firmware="partial").show(GrayPicture(gray=gray).box(31, 7, 333, 99, 128))
+                self.assertEqual(self.upload.call_args.args[0], color)
 
     def test_a_picture_must_be_drawn_at_the_panel_size(self):
         with self.assertRaises(ValueError):
