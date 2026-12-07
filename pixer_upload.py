@@ -22,7 +22,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import Iterator, NamedTuple, Optional
 
 
 DEFAULT_HOST = "192.168.1.1"
@@ -335,8 +335,11 @@ def unpack_4bit(packed: bytes, width: int, height: int) -> bytes:
     return bytes(levels)
 
 
-def gray_png(levels: bytes, width: int, height: int, frame: str = "") -> bytes:
-    """An 8-bit grayscale PNG of 16-level pixels (0 is black), naming the frame it shows."""
+def gray_png(
+    levels: bytes, width: int, height: int, frame: str = "", notes: Optional[dict[str, str]] = None
+) -> bytes:
+    """An 8-bit grayscale PNG of 16-level pixels (0 is black), naming the frame it shows, with notes as more
+    text chunks."""
     gray = levels.translate(bytes(min(v, 15) * 17 for v in range(256)))
     rows = b"".join(b"\0" + gray[y * width:(y + 1) * width] for y in range(height))
 
@@ -344,7 +347,8 @@ def gray_png(levels: bytes, width: int, height: int, frame: str = "") -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
-    text = chunk(b"tEXt", b"frame\0" + frame.encode("ascii")) if frame else b""
+    texts = {**({"frame": frame} if frame else {}), **(notes or {})}
+    text = b"".join(chunk(b"tEXt", key.encode("ascii") + b"\0" + value.encode("ascii")) for key, value in texts.items())
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
@@ -364,12 +368,14 @@ def forget_shown() -> None:
         SHOWN_PATH.unlink(missing_ok=True)
 
 
-def remember_shown(payload: bytes, width: int, height: int, frame: str = "") -> None:
+def remember_shown(
+    payload: bytes, width: int, height: int, frame: str = "", notes: Optional[dict[str, str]] = None
+) -> None:
     """Keep a picture of what was just uploaded, as frame shows it. Never fails the upload."""
     fresh = SHOWN_PATH.with_name(f"{SHOWN_PATH.name}.{os.getpid()}.new")  # its own, even beside another upload
     try:
         SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
-        fresh.write_bytes(gray_png(unpack_4bit(payload, width, height), width, height, frame))
+        fresh.write_bytes(gray_png(unpack_4bit(payload, width, height), width, height, frame, notes))
         fresh.replace(SHOWN_PATH)
     except (OSError, ValueError) as exc:
         for stale in (fresh, SHOWN_PATH):  # no picture is better than the one before this upload

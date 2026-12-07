@@ -20,6 +20,17 @@ leaves a ghost of the old picture there. A new picture is one with no copy to
 compare with, or one whose change covers over half the panel or is too tall
 for a rectangle.
 
+Flash-free updates leave a faint ghost that builds up, and the panel can lose
+its picture when the frame restarts or on some Wi-Fi drops, which the frame
+cannot report. So an update that would be flash-free redraws the whole panel
+with one flash instead once full_after seconds (default 30 minutes) have
+passed since the last flash, or after full_every flash-free updates (default
+off); None turns either off. The panel only changes when show is called, so a
+picture that stops changing is neither refreshed nor recovered. The command
+line and the web page do not record their flashes, so while either limit is
+on, the first update that would be flash-free after one of their uploads
+flashes.
+
 The panel's current picture is the copy every PixerTool upload on this
 computer keeps (pixer_upload.SHOWN_PATH), named after its frame and read under
 the same lock. An upload from another computer is not noticed, so run every
@@ -31,7 +42,9 @@ picture.
 from __future__ import annotations
 
 import io
+import math
 import struct
+import time
 import zlib
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
@@ -39,7 +52,7 @@ from typing import NamedTuple, Optional, Union
 import pixer_upload as _pixer
 from pixer_upload import FrameBusy, PixerError, Region
 
-__all__ = ["FIRMWARE", "FrameBusy", "Pixer", "PixerError", "Region", "Update", "changed_box", "plan"]
+__all__ = ["FIRMWARE", "FrameBusy", "Pixer", "PixerError", "Region", "Shown", "Update", "changed_box", "plan", "shown_frame"]
 
 FIRMWARE = ("stock", "waveform", "partial")
 FAST = "3"  # no white fill and no flash, for a local change
@@ -47,6 +60,7 @@ REPLACE = "2"  # one flash and no white fill: clears the old picture's ghost
 CLEAN = "d"  # the stock redraw: white fill, then the flash
 PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
 NEW_PICTURE = 0.5  # a change over this share of the panel counts as a new picture
+FULL_AFTER = 1800.0  # seconds: the default for Pixer(full_after=...)
 
 
 class Update(NamedTuple):
@@ -54,6 +68,12 @@ class Update(NamedTuple):
     region: Optional[Region]
     waveform: Optional[str]
     sent: int  # bytes of pixels sent
+
+
+class Shown(NamedTuple):
+    picture: bytes  # the packed frame
+    full_at: Optional[float]  # when Pixer.show last redrew it with a flash (time.time()), None if unknown
+    fast: int  # flash-free updates Pixer.show has sent since then
 
 
 def changed_box(previous: bytes, current: bytes) -> Optional[Region]:
@@ -99,22 +119,25 @@ def plan(previous: Optional[bytes], current: bytes, firmware: str, clean: bool =
     return Update("full", None, FAST, len(current))
 
 
-def shown_frame(frame: str) -> Optional[bytes]:
-    """The packed frame that frame shows, from the copy uploads keep, if it is for that frame."""
+def shown_frame(frame: str) -> Optional[Shown]:
+    """What frame shows, from the copy uploads keep, if it is for that frame."""
     try:
         data = _pixer.SHOWN_PATH.read_bytes()
-        chunks, at, pixels = {}, 8, b""
+        chunks, texts, at, pixels = {}, {}, 8, b""
         while at < len(data):
             length, kind = struct.unpack(">I4s", data[at : at + 8])
             body = data[at + 8 : at + 8 + length]
             if kind == b"IDAT":
                 pixels += body
+            if kind == b"tEXt":
+                key, _, value = body.partition(b"\0")
+                texts.setdefault(key, value)
             chunks.setdefault(kind, body)
             at += 12 + length
         width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
         if (
             data[:8] != b"\x89PNG\r\n\x1a\n"
-            or chunks.get(b"tEXt") != b"frame\0" + frame.encode("ascii")
+            or texts.get(b"frame") != frame.encode("ascii")
             or (depth, color, interlace) != (8, 0, 0)
             or (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE)
         ):
@@ -125,7 +148,13 @@ def shown_frame(frame: str) -> Optional[bytes]:
             return None
         gray = b"".join(rows[y * stride + 1 : (y + 1) * stride] for y in range(height))
         levels = gray.translate(bytes(value // 17 for value in range(256)))
-        return _pixer.pack_4bit(levels, width, height)
+        try:
+            full_at, fast = float(texts[b"full-at"]), int(texts[b"fast"])
+            if not math.isfinite(full_at) or fast < 0:
+                raise ValueError
+        except (KeyError, ValueError):  # written by an upload that is not Pixer.show
+            full_at, fast = None, 0
+        return Shown(_pixer.pack_4bit(levels, width, height), full_at, fast)
     except (OSError, ValueError, KeyError, struct.error, zlib.error):
         return None
 
@@ -141,12 +170,19 @@ class Pixer:
         firmware: str,
         dither: str = "none",
         lock_wait: float = _pixer.LOCK_WAIT,
+        full_after: Optional[float] = FULL_AFTER,
+        full_every: Optional[int] = None,
     ) -> None:
         if firmware not in FIRMWARE:
             raise ValueError(f"firmware must be one of {', '.join(FIRMWARE)}")
         if dither not in _pixer.DITHER_METHODS:
             raise ValueError(f"dither must be one of {', '.join(_pixer.DITHER_METHODS)}")
+        if full_after is not None and not 0 < full_after < math.inf:
+            raise ValueError("full_after must be a number of seconds above 0, or None")
+        if full_every is not None and not (isinstance(full_every, int) and full_every >= 1):
+            raise ValueError("full_every must be a whole number from 1, or None")
         self.host, self.port = host, port
+        self.full_after, self.full_every = full_after, full_every
         self.firmware, self.dither, self.lock_wait = firmware, dither, lock_wait
 
     def status(self) -> dict[str, str]:
@@ -164,9 +200,12 @@ class Pixer:
         current, width, height = self._frame(image)
         frame = _pixer.frame_id(self.host, self.port)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
-            update = plan(shown_frame(frame), current, self.firmware, clean)
+            shown = shown_frame(frame)
+            update = plan(shown.picture if shown else None, current, self.firmware, clean)
             if update.kind == "none":
                 return update
+            if update.waveform == FAST and self._due(shown):
+                update = Update("full", None, REPLACE, len(current))
             data = current if update.region is None else _pixer.region_bytes(current, update.region)
             _pixer.upload_payload(
                 data,
@@ -176,8 +215,24 @@ class Pixer:
                 waveform=update.waveform,
                 region=update.region,
             )
-            _pixer.remember_shown(current, width, height, frame)
+            if update.waveform != FAST:
+                notes = {"full-at": repr(time.time()), "fast": "0"}
+            elif shown.full_at is not None:  # FAST needs a known picture, so shown is set
+                notes = {"full-at": repr(shown.full_at), "fast": str(shown.fast + 1)}
+            else:  # not counting: Pixer(full_after=None, full_every=None) on a picture from another upload
+                notes = None
+            _pixer.remember_shown(current, width, height, frame, notes)
         return update
+
+    def _due(self, shown: Shown) -> bool:
+        """Whether a flash-free update should redraw the whole panel with a flash instead."""
+        if self.full_after is None and self.full_every is None:
+            return False
+        return (
+            shown.full_at is None
+            or self.full_after is not None and not 0 <= time.time() - shown.full_at < self.full_after  # or the clock went back
+            or self.full_every is not None and shown.fast >= self.full_every
+        )
 
     def _frame(self, image: Union[str, Path, object]) -> tuple[bytes, int, int]:
         if isinstance(image, (str, Path)):

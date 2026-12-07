@@ -102,6 +102,7 @@ class ShowTests(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.upload = pixer_upload.upload_payload
         self.frame = pixer.Pixer("10.0.0.9", firmware="partial")
+        self.blank = frame(Picture())
 
     def test_a_clock_tick_sends_only_the_clock_once_the_panel_is_known(self):
         first = self.frame.show(Picture().box(1500, 100, 1700, 160))
@@ -128,6 +129,83 @@ class ShowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.frame.show(Picture(800, 600))
         self.upload.assert_not_called()
+
+    def test_a_flash_redraws_the_panel_once_full_after_has_passed(self):
+        clock = pixer.Pixer("10.0.0.9", firmware="partial", full_after=60)
+        with unittest.mock.patch.object(pixer.time, "time", return_value=1000.0):
+            first = clock.show(Picture().box(1500, 100, 1700, 160))
+            tick = clock.show(Picture().box(1500, 100, 1600, 160))
+        with unittest.mock.patch.object(pixer.time, "time", return_value=1059.0):
+            early = clock.show(Picture().box(1500, 100, 1650, 160))
+        with unittest.mock.patch.object(pixer.time, "time", return_value=1060.0):
+            same = clock.show(Picture().box(1500, 100, 1650, 160))  # due, but nothing changed
+            due = clock.show(Picture().box(1500, 100, 1700, 160))
+            after = clock.show(Picture().box(1500, 100, 1600, 160))
+        kinds = [u.kind for u in (first, tick, early, same, due, after)]
+        self.assertEqual(kinds, ["full", "region", "region", "none", "full", "region"])
+        self.assertEqual(due.waveform, pixer.REPLACE)
+
+    def test_a_clock_that_went_back_counts_as_due(self):
+        clock = pixer.Pixer("10.0.0.9", firmware="partial", full_after=60)
+        with unittest.mock.patch.object(pixer.time, "time", return_value=1000.0):
+            clock.show(Picture())
+        with unittest.mock.patch.object(pixer.time, "time", return_value=900.0):
+            self.assertEqual(clock.show(Picture().box(0, 0, 32, 32)).kind, "full")
+            self.assertEqual(clock.show(Picture().box(0, 0, 64, 32)).kind, "region")
+
+    def test_the_time_of_the_flash_keeps_its_fraction(self):
+        clock = pixer.Pixer("10.0.0.9", firmware="partial", full_after=0.2)
+        with unittest.mock.patch.object(pixer.time, "time", return_value=1000.4):
+            clock.show(Picture())
+        with unittest.mock.patch.object(pixer.time, "time", return_value=1000.55):  # 1000 would make it due
+            self.assertEqual(clock.show(Picture().box(0, 0, 32, 32)).kind, "region")
+
+    def test_a_clean_redraw_restarts_the_count(self):
+        counter = pixer.Pixer("10.0.0.9", firmware="partial", full_after=None, full_every=2)
+        counter.show(Picture())
+        counter.show(Picture().box(0, 0, 32, 32))
+        self.assertEqual(counter.show(Picture().box(0, 0, 32, 32), clean=True).waveform, pixer.CLEAN)
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").fast, 0)
+
+    def test_a_flash_redraws_the_panel_after_full_every_flash_free_updates(self):
+        counter = pixer.Pixer("10.0.0.9", firmware="partial", full_after=None, full_every=2)
+        updates = [counter.show(Picture().box(1500, 100, 1500 + 32 * n, 160)) for n in range(1, 6)]
+        self.assertEqual([u.kind for u in updates], ["full", "region", "region", "full", "region"])
+
+    def test_on_waveform_firmware_the_flash_free_whole_frame_counts_too(self):
+        counter = pixer.Pixer("10.0.0.9", firmware="waveform", full_after=None, full_every=1)
+        updates = [counter.show(Picture().box(1500, 100, 1500 + 32 * n, 160)) for n in range(1, 4)]
+        self.assertEqual([u.waveform for u in updates], [pixer.REPLACE, pixer.FAST, pixer.REPLACE])
+
+    def test_after_another_upload_the_next_flash_free_update_flashes_unless_turned_off(self):
+        picture = Picture().box(1500, 100, 1700, 160)
+        pixer_upload.remember_shown(frame(picture), WIDTH, HEIGHT, "10.0.0.9:6000")  # as the command line leaves it
+        shown = pixer.shown_frame("10.0.0.9:6000")
+        self.assertEqual((shown.picture, shown.full_at, shown.fast), (frame(picture), None, 0))  # known, not counted
+        self.assertEqual(self.frame.show(Picture().box(1500, 100, 1600, 160))[:3], ("full", None, pixer.REPLACE))
+        pixer_upload.remember_shown(frame(picture), WIDTH, HEIGHT, "10.0.0.9:6000")
+        never = pixer.Pixer("10.0.0.9", firmware="partial", full_after=None)
+        self.assertEqual(never.show(Picture().box(1500, 100, 1600, 160)).kind, "region")
+        self.assertEqual(never.show(Picture().box(1500, 100, 1650, 160)).kind, "region")
+
+    def test_bad_counts_in_the_copy_keep_the_picture_but_count_as_unknown(self):
+        for full_at, fast in (("nan", "1"), ("inf", "1"), ("1000", "-1"), ("soon", "1")):
+            with self.subTest(full_at=full_at, fast=fast):
+                pixer_upload.remember_shown(self.blank, WIDTH, HEIGHT, "10.0.0.9:6000", {"full-at": full_at, "fast": fast})
+                shown = pixer.shown_frame("10.0.0.9:6000")
+                self.assertEqual((shown.picture, shown.full_at, shown.fast), (self.blank, None, 0))
+
+    def test_the_count_survives_a_new_pixer(self):
+        pixer.Pixer("10.0.0.9", firmware="partial").show(Picture())
+        pixer.Pixer("10.0.0.9", firmware="partial").show(Picture().box(0, 0, 32, 32))
+        shown = pixer.shown_frame("10.0.0.9:6000")
+        self.assertEqual(shown.fast, 1)
+        self.assertIsNotNone(shown.full_at)
+
+    def test_refresh_limits_must_be_positive(self):
+        for kwargs in ({"full_after": 0}, {"full_after": float("nan")}, {"full_every": 0}, {"full_every": 1.5}):
+            with self.subTest(**kwargs), self.assertRaises(ValueError):
+                pixer.Pixer("10.0.0.9", firmware="partial", **kwargs)
 
     def test_firmware_must_be_named(self):
         with self.assertRaises(ValueError):
