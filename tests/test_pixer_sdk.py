@@ -189,6 +189,13 @@ class ShowTests(unittest.TestCase):
         pixer.Pixer("10.0.3.2", firmware="partial", dither="app").show(GrayPicture(gray=9, **size))
         self.assertEqual(self.upload.call_args.args[0], color)
 
+    def test_a_gray_picture_with_padded_rows_is_converted_as_before(self):
+        picture = Picture().box(31, 7, 333, 99, 128)
+        padded = unittest.mock.Mock(size=picture.size, mode="L", convert=picture.convert)
+        padded.tobytes.return_value = b"".join(bytes(picture.gray[row:row + WIDTH]) + bytes(4) for row in range(0, WIDTH * HEIGHT, WIDTH))
+        self.frame.show(padded)
+        self.assertEqual(self.upload.call_args.args[0], frame(picture))
+
     def test_a_picture_must_be_drawn_at_the_panel_size(self):
         with self.assertRaises(ValueError):
             self.frame.show(Picture(800, 600))
