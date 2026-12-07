@@ -19,7 +19,7 @@ SPEC.loader.exec_module(pixer_firmware)
 # The app's firmware is proprietary and stays out of the repository.
 STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
 # sha256 of the patched image whose disassembly was reviewed.
-PATCHED_SHA256 = "c32cc680468e7b1c0ac00d1f85ec3e8bd68e14c2eaf04702ac0797a166d807ee"
+PATCHED_SHA256 = "e71f4316faa29ccbec0996c6eb6b18e50de558ef70a312c3111949a8b58bd08d"
 
 
 class PatchTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class PatchTests(unittest.TestCase):
         patched = pixer_firmware.patch(stock)
         self.assertEqual(hashlib.sha256(patched).hexdigest(), PATCHED_SHA256)
         changed = sum(a != b for a, b in zip(stock, patched))
-        self.assertEqual((len(patched), changed), (len(stock), 110))
+        self.assertEqual((len(patched), changed), (len(stock), 139))
 
 
 class FakeMcu:

@@ -210,7 +210,8 @@ and redraws it with the flashing waveform, as stock. Repeated flash-free updates
 ordinary upload now and then to clean the panel. After an upload the patched
 firmware keeps the display controller powered and the MCU awake, so a later
 `--region ... --waveform 3` upload lands on the picture shown (tested after
-up to 10 minutes idle). After a restart, a power loss or an upload cut short,
+up to 10 minutes idle). It then refreshes only that rectangle, so the rest of
+the panel stays still. After a restart, a power loss or an upload cut short,
 send a whole picture first. Holding the picture draws more current, so the
 patch suits a frame kept on USB power. `--restore --slot N` puts the stock firmware back. [PROTOCOL.md](PROTOCOL.md#display-refresh) has the analysis.
 
