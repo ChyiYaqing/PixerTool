@@ -50,6 +50,7 @@ import zlib
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
+import pixer_firmware as _firmware
 import pixer_upload as _pixer
 from pixer_upload import FrameBusy, PixerError, Region
 
@@ -64,6 +65,7 @@ __all__ = [
     "Update",
     "changed_box",
     "discover",
+    "patch_firmware",
     "plan",
     "setup_wifi",
     "shown_frame",
@@ -195,6 +197,11 @@ def setup_wifi(ssid: str, password: str) -> str:
     return _pixer.setup_wifi(ssid, password).decode("ascii", errors="backslashreplace")
 
 
+def patch_firmware(stock: bytes) -> bytes:
+    """The stock MCU image, pixer.bin from the Pixer! app, patched for flash-free and partial updates."""
+    return _firmware.patch(stock)
+
+
 class Pixer:
     """One frame on the network. Every method holds the frame lock while it talks to it."""
 
@@ -291,6 +298,23 @@ class Pixer:
             return self._upload(current, width, height, Update("full", None, waveform, len(current)))
         area = _pixer.panel_region(Region(*region), width, height)
         return self._upload(current, width, height, Update("region", area, waveform, area.width * area.height // 2))
+
+    def install_firmware(self, image: bytes, *, slot: int) -> None:
+        """Write image, such as patch_firmware's, to MCU slot 2 or 3, and restart the frame into it.
+
+        Write only the slot the frame is not running: the one not written last,
+        or 3 if only the Pixer! app has written it. The frame restarts, so the
+        next show sends the whole picture. On the 7.8" frame a restart can drop
+        it off the LAN until a 15 s reset (hold the power button) and setup_wifi.
+        """
+        if not (isinstance(slot, int) and slot in _firmware.SLOTS):
+            raise ValueError(f"slot must be one of {', '.join(map(str, _firmware.SLOTS))}")
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            battery = _pixer.read_battery(self.host, self.port)
+            if battery < _firmware.MIN_BATTERY:
+                raise LowBattery(battery, _firmware.MIN_BATTERY)
+            _pixer.forget_shown()
+            _firmware.install(image, f"/sys/mcuimg{slot}.bin", self.host, self.port)
 
     def _upload(
         self, current: bytes, width: int, height: int, update: Optional[Update] = None, clean: bool = False

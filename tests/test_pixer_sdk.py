@@ -12,9 +12,12 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 import pixer  # noqa: E402
+import pixer_firmware  # noqa: E402
 import pixer_upload  # noqa: E402
 
 WIDTH, HEIGHT = pixer_upload.LANDSCAPE_SIZE
+# The app's firmware is proprietary and stays out of the repository.
+STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
 
 
 class Picture:
@@ -443,6 +446,65 @@ class SendTests(unittest.TestCase):
                 with self.assertRaises(pixer.FrameBusy):
                     call()
         self.assertEqual(self.wires, [])
+
+
+class FirmwareTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patches = (
+            unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", Path(folder.name) / "shown.png"),
+            unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name)),
+            unittest.mock.patch.object(pixer_upload, "read_battery", return_value=80),
+            unittest.mock.patch.object(pixer_firmware, "install"),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.install = pixer_firmware.install
+        self.frame = pixer.Pixer("10.0.0.9", firmware="partial")
+        self.white = b"\xff" * (WIDTH * HEIGHT // 2)
+
+    def test_patch_firmware_refuses_an_image_that_is_not_stock(self):
+        with self.assertRaises(pixer.PixerError):
+            pixer.patch_firmware(bytes(pixer_firmware.STOCK_SIZE))
+
+    @unittest.skipUnless(STOCK_PATH.is_file(), "stock pixer.bin not present")
+    def test_patch_firmware_patches_the_stock_image(self):
+        stock = STOCK_PATH.read_bytes()
+        self.assertEqual(pixer.patch_firmware(stock), pixer_firmware.patch(stock))
+
+    def test_install_writes_the_named_slot_and_forgets_the_shown_picture(self):
+        for slot in pixer_firmware.SLOTS:
+            with self.subTest(slot=slot):
+                pixer_upload.remember_shown(self.white, WIDTH, HEIGHT, "10.0.0.9:6000")
+                self.frame.install_firmware(b"patched", slot=slot)
+                self.assertEqual(self.install.call_args.args, (b"patched", f"/sys/mcuimg{slot}.bin", "10.0.0.9", 6000))
+                self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+
+    def test_install_refuses_a_slot_that_is_not_2_or_3(self):
+        for slot in (1, 4, 2.0, "3"):
+            with self.subTest(slot=slot), self.assertRaises(ValueError):
+                self.frame.install_firmware(b"patched", slot=slot)
+        self.install.assert_not_called()
+
+    def test_install_refuses_below_the_firmware_s_minimum_battery(self):
+        pixer_upload.remember_shown(self.white, WIDTH, HEIGHT, "10.0.0.9:6000")
+        pixer_upload.read_battery.return_value = pixer_firmware.MIN_BATTERY - 1
+        with self.assertRaises(pixer.LowBattery) as caught:
+            self.frame.install_firmware(b"patched", slot=3)
+        self.assertEqual((caught.exception.battery, caught.exception.minimum), (29, 30))
+        self.install.assert_not_called()
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, self.white)
+        pixer_upload.read_battery.return_value = pixer_firmware.MIN_BATTERY
+        self.frame.install_firmware(b"patched", slot=3)
+        self.install.assert_called_once()
+
+    def test_install_waits_for_the_frame(self):
+        busy = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+        with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0), self.assertRaises(pixer.FrameBusy):
+            busy.install_firmware(b"patched", slot=3)
+        self.install.assert_not_called()
 
 
 if __name__ == "__main__":
