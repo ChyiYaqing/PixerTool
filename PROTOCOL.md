@@ -203,13 +203,14 @@ cannot change the area before this refresh reads it. The routine needed 16 more
 bytes: the `displayText: %s` log string after it, whose one log line is
 removed. The string starts as the whole panel, for a `#MOVE#` before any upload.
 
-`DPY_AREA` takes panel coordinates, not the image's: the MCU's own status text
-loads with rotation 0, its characters in reverse order, and passes the same
-x, y, w, h to `LD_IMG_AREA` and `DPY_AREA`. So the routine turns the loaded
-area 180 degrees, to (1872 - x - w, 1404 - y - h, w, h). On a 7.8" frame, a
-clock redrawn each second (36 KB rectangles, 0.7 to 0.9 s each) changed only
-its seconds, and the rest of the panel stayed still (checked by eye,
-2026-12-07).
+Uploads load with rotation 2, and `DPY_AREA` has no rotation argument. The
+MCU's own status text and icons load with rotation 0, where image and panel
+coordinates are the same, so they do not show which `DPY_AREA` takes. The
+device does: the routine turns the loaded area 180 degrees, to
+(1872 - x - w, 1404 - y - h, w, h), and on a 7.8" frame a clock redrawn each
+second (36 KB rectangles, 0.7 to 0.9 s each) changed only its seconds while
+the rest of the panel stayed still (checked by eye, 2026-12-07). So
+`DPY_AREA` takes panel coordinates.
 
 A rectangle only works while the controller still holds the picture around
 it. Between uploads, stock firmware does not keep it. The display task runs its
