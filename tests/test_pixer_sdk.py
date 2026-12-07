@@ -182,6 +182,13 @@ class ShowTests(unittest.TestCase):
                 pixer.Pixer(f"10.0.2.{gray}", firmware="partial").show(GrayPicture(gray=gray).box(31, 7, 333, 99, 128))
                 self.assertEqual(self.upload.call_args.args[0], color)
 
+    def test_a_gray_portrait_with_the_app_s_dither_sends_what_the_color_one_sends(self):
+        size = dict(width=HEIGHT, height=WIDTH)  # 9 truncates to 8 for "app" but stays 9 when rounded
+        pixer.Pixer("10.0.3.1", firmware="partial", dither="app").show(Picture(gray=9, **size))
+        color = self.upload.call_args.args[0]
+        pixer.Pixer("10.0.3.2", firmware="partial", dither="app").show(GrayPicture(gray=9, **size))
+        self.assertEqual(self.upload.call_args.args[0], color)
+
     def test_a_picture_must_be_drawn_at_the_panel_size(self):
         with self.assertRaises(ValueError):
             self.frame.show(Picture(800, 600))
