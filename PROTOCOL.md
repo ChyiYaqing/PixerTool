@@ -149,7 +149,7 @@ string searches could not:
 So with stock firmware every upload refreshes the whole panel with a flash, and
 no network command changes that.
 
-`pixer_firmware.py` patches 110 bytes of the stock image: 58 for the waveform, 43 for the partial load and 9 for the controller power,
+`pixer_firmware.py` patches 139 bytes of the stock image: 58 for the waveform, 43 for the partial load, 9 for the controller power and 29 for refreshing only the loaded area,
 all described below. The `#MOVE#` byte then reaches the display routine. For
 `d`, what the app and PixerTool send, the routine fills the panel white and
 redraws it with GC16, as stock. A digit skips the white fill and refreshes the whole
@@ -182,14 +182,35 @@ blocks, so no block runs past its end. The name waits in that slot until the
 display task takes the first block. The MCU has four block buffers, freed in
 order, so when an upload of at least five blocks completes, the next
 upload's name cannot arrive before then. A transfer cut short before its
-fifth block still leaves that window open. The `#MOVE#` refresh still covers the
-whole panel, which with a digit changes only the pixels that differ. On a 7.8"
+fifth block still leaves that window open. On a 7.8"
 frame, `--region 96,96,256,256 --waveform 3` drew its 256 x 256 square at the
 top left, the right way up, and left the rest of the picture unchanged
 (checked by eye, 2026-12-04). So the controller reads the area in the
 uploaded image's coordinates, before its 180-degree rotation. That upload took
 3.8 s against 6.9 s for the whole image, about 1.3 s of each being the
 conversion.
+
+The refresh used to cover the whole panel too: the display routine sent
+`DPY_AREA` for the whole panel whatever was loaded. With a digit only the
+pixels that differ change, but GL16 (`#MOVE#3`) still drives the black pixels
+that stay black, so on a clock that ticked each second every black stroke on
+the panel shimmered. Now, at block 0, the block writer also keeps the area it
+loads in the 8 bytes of the `#MOVE#: %c` log string, unused since the waveform
+patch. The display routine sends `DPY_AREA` for that area, or for the whole
+panel after `d`. Both run in the display task, which reads block and `#MOVE#`
+messages from one queue in the order the upload sent them, so the next upload
+cannot change the area before this refresh reads it. The routine needed 16 more
+bytes: the `displayText: %s` log string after it, whose one log line is
+removed. The string starts as the whole panel, for a `#MOVE#` before any upload.
+
+Uploads load with rotation 2, and `DPY_AREA` has no rotation argument. The
+MCU's own status text and icons load with rotation 0, where image and panel
+coordinates are the same, so they do not show which `DPY_AREA` takes. The
+device does: the routine turns the loaded area 180 degrees, to
+(1872 - x - w, 1404 - y - h, w, h), and on a 7.8" frame a clock redrawn each
+second (36 KB rectangles, 0.7 to 0.9 s each) changed only its seconds while
+the rest of the panel stayed still (checked by eye, 2026-12-07). So
+`DPY_AREA` takes panel coordinates.
 
 A rectangle only works while the controller still holds the picture around
 it. Between uploads, stock firmware does not keep it. The display task runs its

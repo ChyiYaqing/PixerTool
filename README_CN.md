@@ -152,7 +152,7 @@ python3 pixer_firmware.py path/to/pixer.bin --install --host FRAME_IP --slot 3
 python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
 ```
 
-在 7.8 寸相框上，`--waveform 3` 只改变有差异的像素，不填白，也不闪。不加这个选项时，相框和原厂一样先填白，再用会闪的波形重画。连续多次不闪屏刷新可能留下淡淡的残影，隔一段时间普通上传一次即可清掉。上传之后，补丁固件会让显示控制器保持通电、MCU 保持唤醒，这样之后的 `--region ... --waveform 3` 上传才能落在当前画面上（实测空闲 10 分钟后仍正常）。相框重启、断电或上传中途失败之后，请先发一次整屏。保持画面更耗电，适合一直插着 USB 电源的相框。`--restore --slot N` 可以装回原厂固件。分析过程见 [PROTOCOL.md](PROTOCOL.md#display-refresh)。
+在 7.8 寸相框上，`--waveform 3` 只改变有差异的像素，不填白，也不闪。不加这个选项时，相框和原厂一样先填白，再用会闪的波形重画。连续多次不闪屏刷新可能留下淡淡的残影，隔一段时间普通上传一次即可清掉。上传之后，补丁固件会让显示控制器保持通电、MCU 保持唤醒，这样之后的 `--region ... --waveform 3` 上传才能落在当前画面上（实测空闲 10 分钟后仍正常），而且只刷新这个矩形，屏上其他地方保持不动。相框重启、断电或上传中途失败之后，请先发一次整屏。保持画面更耗电，适合一直插着 USB 电源的相框。`--restore --slot N` 可以装回原厂固件。分析过程见 [PROTOCOL.md](PROTOCOL.md#display-refresh)。
 
 ### 用 Python 更新相框
 

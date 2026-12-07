@@ -10,7 +10,8 @@ Any other byte redraws with mode 2 and no fill.
 Stock firmware also loads every upload as the whole panel. The patched firmware
 reads the 8-byte file name as a rectangle (x, y, w, h, little-endian 16-bit)
 and loads the pixels into just that area. "imagebin", the name the app sends,
-reads as x >= 2048, which still loads the whole panel.
+reads as x >= 2048, which still loads the whole panel. A digit after #MOVE#
+then refreshes only that area, so the rest of the panel is not driven.
 
 Between uploads, stock firmware also powers the display controller off, and
 the MCU's deep sleep parks its supply pin (weak pull-down), so the picture in its memory
@@ -45,38 +46,56 @@ PATCHES = (
     #   str.w r1, [sp, #168]
     #   nop
     (0x1FEC, "a0a011f066fa", "cdf8a81000bf"),
-    # Display routine, 0x2000891c. It reads the byte from its caller's message.
-    #   push  {r0-r4, lr}
-    #   ldr   r4, [sp, #28]        ; byte from the #MOVE# message
-    #   movs  r0, #0
-    #   str   r0, [sp]             ; x = y = 0
-    #   ldr   r1, =panel_size
-    #   ldr   r0, [r1]
-    #   str   r0, [sp, #4]         ; w, h
-    #   mov   r0, r4
-    #   subs  r0, #'0'
-    #   cmp   r0, #10
-    #   it    hs
-    #   movhs r0, #2               ; not a digit: GC16, as stock
-    #   str   r0, [sp, #8]         ; mode
-    #   ldr   r0, =ite_spi
-    #   bl    0x2001bd98           ; as stock
-    #   bl    0x20009844           ; as stock
-    #   cmp   r4, #'d'
-    #   it    eq
-    #   bleq  0x2000827e           ; white FILL_RECT, only for "d"
-    #   mov   r0, sp
-    #   bl    0x200099ec           ; DPY_AREA (0x0034)
-    #   pop   {r0-r4, pc}
-    #   nop
-    #   nop
+    # Display routine, 0x2000891c, and the "displayText: %s" log string after it
+    # (freed below). It reads the byte from its caller's message. A digit
+    # refreshes only the area the upload loaded, which the block writer keeps in
+    # S (0x20006a70); the panel is loaded turned 180 degrees, so that area is
+    # (W - w - x, H - h - y, w, h) on the panel.
+    #   push    {r0-r4, lr}
+    #   ldr     r4, [sp, #28]      ; byte from the #MOVE# message
+    #   ldr     r3, =S
+    #   ldrd    r0, r1, [r3]       ; x | y << 16, w | h << 16
+    #   ldr     r2, =panel_size
+    #   ldr     r2, [r2]           ; W | H << 16
+    #   cmp     r4, #'d'
+    #   itt     eq
+    #   moveq   r0, #0             ; "d": the whole panel, as stock
+    #   moveq   r1, r2
+    #   uqsub16 r2, r2, r1         ; W - w | H - h
+    #   uqsub16 r0, r2, r0         ; W - w - x | H - h - y
+    #   strd    r0, r1, [sp]       ; x, y, w, h
+    #   subs.w  r0, r4, #'0'
+    #   cmp     r0, #10
+    #   it      hs
+    #   movhs   r0, #2             ; not a digit: GC16, as stock
+    #   str     r0, [sp, #8]       ; mode
+    #   ldr     r0, =ite_spi
+    #   bl      0x2001bd98         ; as stock
+    #   bl      0x20009844         ; as stock
+    #   cmp     r4, #'d'
+    #   it      eq
+    #   bleq    0x2000827e         ; white FILL_RECT, only for "d"
+    #   mov     r0, sp
+    #   bl      0x200099ec         ; DPY_AREA (0x0034)
+    #   pop     {r0-r4, pc}
     (
         0x411C,
         "1fb5994801686c462160416861600089208196490888adf804004888adf806"
-        "00904813f02bfa00f07ffffff79afc684601f04ef800901fbd",
-        "1fb5079c00200090984908680190204630380a2828bf02200290924813f02e"
-        "fa00f082ff642c08bffff79bfc684601f04ff81fbd00bf00bf",
+        "00904813f02bfa00f07ffffff79afc684601f04ef800901fbd646973706c61"
+        "79546578743a20257300",
+        "1fb5079c984bd3e90001984a1268642c04bf00201146d2fa51f2d2fa50f0cd"
+        "e90001b4f130000a2828bf022002908d4813f024fa00f078ff642c08bffff7"
+        "91fc684601f045f81fbd",
     ),
+    # displayText, 0x20008732: its log line, the only user of that string, goes.
+    #   nop.w
+    (0x3F32, "0ff0c4fa", "aff30080"),
+    # Literal read at 0x20008920: the stock area template, unused since the
+    # display routine above replaced its reader, becomes S.
+    (0x4384, "46f00120", "706a0020"),
+    # S, 0x20006a70: the "#MOVE#: %c" log string, unused since the patch above.
+    # It starts as the whole panel: x, y, w, h = 0, 0, 1872, 1404.
+    (0x2270, "234d4f5645233a20", "0000000050077c05"),
     # #file# handler, 0x2000685c, after it receives the name into sl. The name goes
     # into the "fileName=%s" string, which only the log line it replaces used.
     #   adr   r0, 0x20006a9c
@@ -87,21 +106,21 @@ PATCHES = (
     (0x205C, "6d448fa051462c7411f02bfa", "8fa09ae80c000cc000bf00bf"),
     # Block writer, 0x200085f0, for the block at offset 0: the LD_IMG_AREA area.
     # r1 points at the name (the literal below); stock copied a zero template.
-    #   ldm   r1, {r1, r2}         ; x | y << 16, w | h << 16
-    #   ldr   r0, =panel_size
-    #   ldr   r3, [r0]
-    #   tst.w r1, #0xf800          ; x < 2048: a rectangle
+    # The display task runs it, from the same queue as the #MOVE# message, so
+    # the area it keeps in S is the one this upload's refresh reads.
+    #   ldrd  r2, r3, [r1]         ; x | y << 16, w | h << 16
+    #   tst.w r2, #0xf800          ; x < 2048: a rectangle
     #   beq   1f
-    #   movs  r1, #0               ; otherwise the whole panel, as stock
-    #   mov   r2, r3
+    #   ldr   r0, =panel_size
+    #   ldr   r3, [r0]             ; otherwise the whole panel, as stock
+    #   movs  r2, #0
     # 1: add  r0, sp, #0x14
-    #   stm   r0!, {r1, r2}
-    #   nop
-    #   nop
+    #   stm   r0!, {r2, r3}
+    #   strd  r2, r3, [r1, #-44]   ; S
     (
         0x3DF0,
         "0a6805a802604f6847600b890381c64803884288adf81830",
-        "06c9c948036811f4784f01d000211a4605a806c000bf00bf",
+        "d1e9002312f4784f02d0c7480368002205a80cc041e90b23",
     ),
     # 0x2000860a: stock stored the panel height into the area here.
     #   nop.w
