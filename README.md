@@ -220,14 +220,16 @@ The `pixer` package lets an app draw its own frames, such as notifications or
 a clock, and send only what changed. Install it with
 `pip install git+https://github.com/ChyiYaqing/PixerTool`. Pillow is not
 required, but any image with `size`, `convert("RGB")` and `tobytes()` works.
+The example below also uses `pixer.draw`, which needs Pillow:
+`pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`.
 
 ```python
-from PIL import Image, ImageDraw
 from pixer import Pixer
+from pixer.draw import canvas, font
 
 frame = Pixer("FRAME_IP", firmware="partial")
-image = Image.new("L", (1872, 1404), 255)
-ImageDraw.Draw(image).text((1300, 40), "12:01", fill=0)
+image, draw = canvas()   # white, 1872 x 1404
+draw.text((1300, 40), "12:01", font=font(96), fill=0)
 update = frame.show(image)   # Update(kind="region", region=..., waveform="3", sent=14336)
 frame.show(image, clean=True)  # the stock redraw: white fill, then the flash
 ```
@@ -250,8 +252,22 @@ Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
 On a 7.8" frame, a full frame took 5.8 s, a clock digit (14 KB) 2.9 s, and a
 notification box (323 KB) 3.6 s, without a flash (2026-12-04).
 
-`examples/` holds demos built on it. They need Pillow and a Chinese font
-(`fonts-noto-cjk` on Raspberry Pi OS). Add `--preview out.png` to draw the
+`pixer.draw` holds the drawing helpers the demos use. It needs Pillow 10.1 or
+later: `pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`.
+
+- `canvas()`: a white grayscale image at the panel size, and an `ImageDraw` for it.
+- `font(size, path=None)`: the font file at `path` if it exists, or else the
+  first font with Chinese it finds on macOS or Raspberry Pi OS
+  (`fonts-noto-cjk` or `fonts-wqy-microhei`). Without one, Chinese shows as
+  boxes.
+- `wrap(text, font, width, max_lines=None)`: lines no wider than `width`, except
+  that a single character wider than that gets a line of its own. A line break
+  inside `text` starts a new line, and a word in Latin letters moves down whole
+  when it fits. Past `max_lines`, the last line ends with "…".
+- `clip(text, font, width)`: one line, cut with "…" when it is too wide.
+
+`examples/` holds demos built on it and `pixer.draw`. They need Pillow and a
+Chinese font (`fonts-noto-cjk` on Raspberry Pi OS). Add `--preview out.png` to draw the
 first picture without sending it.
 
 | Demo | What it shows |

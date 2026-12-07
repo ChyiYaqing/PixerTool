@@ -8,19 +8,20 @@ from __future__ import annotations
 
 import sys
 
-from common import SIZE, canvas, font, frame, parser, preview, send
+from common import frame, parser, preview, send
+from pixer.draw import SIZE, canvas, font
 
 
 def render(args, title: str, done: int, steps: int):
     image, draw = canvas()
     width, height = SIZE
     left, right, top = 160, width - 160, height // 2
-    draw.text((left, top - 260), title, font=font(args, 96), fill=0)
+    draw.text((left, top - 260), title, font=font(96, args.font), fill=0)
     draw.rectangle((left, top - 60, right, top + 60), outline=0, width=6)
     filled = left + (right - left) * done // steps
     if done:
         draw.rectangle((left, top - 60, filled, top + 60), fill=0)
-    draw.text((left, top + 120), f"{done * 100 // steps}%   第 {done}/{steps} 步", font=font(args, 80), fill=0)
+    draw.text((left, top + 120), f"{done * 100 // steps}%   第 {done}/{steps} 步", font=font(80, args.font), fill=0)
     return image
 
 

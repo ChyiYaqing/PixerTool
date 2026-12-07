@@ -9,6 +9,9 @@ description = "Send pictures to a G+ Pixer e-paper frame, and only what changed"
 readme = "README.md"
 requires-python = ">=3.9"
 
+[project.optional-dependencies]
+draw = ["Pillow>=10.1"]  # pixer.draw
+
 [tool.setuptools]
 py-modules = ["pixer_upload"]
 packages = ["pixer"]

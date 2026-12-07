@@ -156,15 +156,15 @@ python3 pixer_upload.py card.png --host FRAME_IP --waveform 3
 
 ### 用 Python 更新相框
 
-`pixer` 包让应用自己画画面（比如消息通知或时钟），并且只发送变化的部分。安装：`pip install git+https://github.com/ChyiYaqing/PixerTool`。不强制依赖 Pillow，任何带 `size`、`convert("RGB")` 和 `tobytes()` 的图片对象都可以。
+`pixer` 包让应用自己画画面（比如消息通知或时钟），并且只发送变化的部分。安装：`pip install git+https://github.com/ChyiYaqing/PixerTool`。不强制依赖 Pillow，任何带 `size`、`convert("RGB")` 和 `tobytes()` 的图片对象都可以。下面的例子还用到了需要 Pillow 的 `pixer.draw`，请这样安装：`pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`。
 
 ```python
-from PIL import Image, ImageDraw
 from pixer import Pixer
+from pixer.draw import canvas, font
 
 frame = Pixer("FRAME_IP", firmware="partial")
-image = Image.new("L", (1872, 1404), 255)
-ImageDraw.Draw(image).text((1300, 40), "12:01", fill=0)
+image, draw = canvas()   # 白底，1872 x 1404
+draw.text((1300, 40), "12:01", font=font(96), fill=0)
 update = frame.show(image)   # Update(kind="region", region=..., waveform="3", sent=14336)
 frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 ```
@@ -173,7 +173,14 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 
 在 7.8 寸相框上实测：整屏 5.8 秒，时钟的一位数字（14 KB）2.9 秒，一条通知框（323 KB）3.6 秒，全程不闪屏（2026-12-04）。
 
-`examples/` 里有基于它的演示程序，需要 Pillow 和一个中文字体（树莓派上装 `fonts-noto-cjk`）。加上 `--preview out.png` 只画出第一帧、不发送。
+`pixer.draw` 是演示程序用的绘图辅助，需要 Pillow 10.1 或更新版本：`pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`。
+
+- `canvas()`：面板大小的白底灰度图，以及在上面画图用的 `ImageDraw`。
+- `font(size, path=None)`：`path` 指向的字体文件存在就用它，否则在 macOS 或树莓派系统（`fonts-noto-cjk` 或 `fonts-wqy-microhei`）上找第一个带中文的字体。找不到时，中文会显示成方框。
+- `wrap(text, font, width, max_lines=None)`：按 `width` 换行（比行宽还宽的单个字会单独占一行），`text` 内部的换行符另起一行；拉丁字母组成的单词在下一行放得下时整体移下去，不拆开。超过 `max_lines` 时，最后一行以“…”结尾。
+- `clip(text, font, width)`：单行，太宽时截断并加“…”。
+
+`examples/` 里有基于它和 `pixer.draw` 的演示程序，需要 Pillow 和一个中文字体（树莓派上装 `fonts-noto-cjk`）。加上 `--preview out.png` 只画出第一帧、不发送。
 
 | 演示 | 内容 |
 | --- | --- |
