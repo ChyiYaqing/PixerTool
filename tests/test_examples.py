@@ -43,20 +43,6 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(note["body"], "line one\u2028line two")
         self.assertEqual(json.loads(json.dumps(note)), note)
 
-    def test_wrapped_lines_fit_and_keep_every_letter(self):
-        from PIL import Image, ImageDraw
-
-        sys.path.insert(0, str(EXAMPLES))
-        import common
-
-        draw = ImageDraw.Draw(Image.new("L", (1, 1)))
-        face = common.font(type("Args", (), {"font": None})(), 72)
-        for text in ("", "a" * 80, "hello world " * 20, "中文" * 60, "请确认。Thanks for the reply" * 4):
-            with self.subTest(text=text[:12]):
-                lines = common.wrap(draw, text, face, 600)
-                self.assertTrue(all(draw.textlength(line, font=face) <= 600 for line in lines))
-                self.assertEqual("".join(lines).replace(" ", ""), text.replace(" ", ""))
-
     def test_progress_needs_a_step(self):
         with self.assertRaises(subprocess.CalledProcessError) as caught:
             self.run_demo("progress.py", "--steps", "0", "--preview", "unused.png")

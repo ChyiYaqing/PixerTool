@@ -9,14 +9,15 @@ from __future__ import annotations
 import time
 from datetime import datetime, timedelta
 
-from common import SIZE, WEEKDAYS, canvas, font, frame, parser, preview, send
+from common import WEEKDAYS, frame, parser, preview, send
+from pixer.draw import SIZE, canvas, font
 
 
 def render(args, now: datetime):
     image, draw = canvas()
     width, height = SIZE
-    draw.text((width // 2, height // 2 - 80), now.strftime("%H:%M"), font=font(args, 520), fill=0, anchor="mm")
-    draw.text((width // 2, height - 260), f"{now:%Y-%m-%d}  星期{WEEKDAYS[now.weekday()]}", font=font(args, 96), fill=0, anchor="mm")
+    draw.text((width // 2, height // 2 - 80), now.strftime("%H:%M"), font=font(520, args.font), fill=0, anchor="mm")
+    draw.text((width // 2, height - 260), f"{now:%Y-%m-%d}  星期{WEEKDAYS[now.weekday()]}", font=font(96, args.font), fill=0, anchor="mm")
     return image
 
 

@@ -262,42 +262,35 @@ def next_view(shown: Optional[tuple[Top, Feed]], current: tuple[Top, Feed]) -> t
     return (current[0], shown[1]) if current[0].clock != shown[0].clock else (shown[0], current[1])
 
 
-def _clip(draw, text: str, face, width: int) -> str:
-    if draw.textlength(text, font=face) <= width:
-        return text
-    while text and draw.textlength(text + "…", font=face) > width:
-        text = text[:-1]
-    return text + "…"
-
-
 def render(args, view: tuple[Top, Feed]):
-    from common import SIZE, canvas, font  # here, so reading transcripts needs no Pillow
+    import common  # noqa: F401  (here, so reading transcripts needs no Pillow; it finds the checkout's pixer)
+    from pixer.draw import SIZE, canvas, clip, font
 
     top, feed = view
     image, draw = canvas()
     width, height = SIZE
-    big, small = font(args, 56), font(args, 40)
+    big, small = font(56, args.font), font(40, args.font)
     draw.text((MARGIN, 40), "Claude Code", font=big, fill=0)
     draw.text((width - MARGIN, 40), f"{top.count} 个会话   {top.clock}", font=big, fill=0, anchor="ra")
     draw.line((MARGIN, 128, width - MARGIN, 128), fill=0, width=3)
     if not top.count:
-        draw.text((width // 2, height // 2), "没有进行中的 Claude 会话", font=font(args, 72), fill=96, anchor="mm")
+        draw.text((width // 2, height // 2), "没有进行中的 Claude 会话", font=font(72, args.font), fill=96, anchor="mm")
         return image
     if not top.others:
         draw.text((MARGIN, LIST_TOP), "没有其他会话", font=small, fill=128)
     for row, (state, project, title, at) in enumerate(top.others):
         y = LIST_TOP + row * LIST_ROW
-        draw.text((MARGIN, y), _clip(draw, state, small, 280), font=small, fill=0)
-        draw.text((MARGIN + 300, y), _clip(draw, project, small, 340), font=small, fill=0)
-        draw.text((MARGIN + 660, y), _clip(draw, title, small, width - 2 * MARGIN - 800), font=small, fill=64)
+        draw.text((MARGIN, y), clip(state, small, 280), font=small, fill=0)
+        draw.text((MARGIN + 300, y), clip(project, small, 340), font=small, fill=0)
+        draw.text((MARGIN + 660, y), clip(title, small, width - 2 * MARGIN - 800), font=small, fill=64)
         draw.text((width - MARGIN, y), at, font=small, fill=96, anchor="ra")
     draw.rectangle((0, HEADING_TOP, width, HEADING_TOP + 72), fill=0)
-    heading = font(args, 44)
-    draw.text((MARGIN, HEADING_TOP + 36), _clip(draw, feed.heading, heading, width - 2 * MARGIN), font=heading, fill=255, anchor="lm")
+    heading = font(44, args.font)
+    draw.text((MARGIN, HEADING_TOP + 36), clip(feed.heading, heading, width - 2 * MARGIN), font=heading, fill=255, anchor="lm")
     for row, (at, kind, text, failed) in enumerate(feed.lines):
         y = FEED_TOP + row * LINE
         draw.text((MARGIN, y), "×" if failed else MARKS[kind], font=small, fill=0)
-        draw.text((MARGIN + 50, y), _clip(draw, text, small, width - 2 * MARGIN - 200), font=small, fill=64 if kind == "text" else 0)
+        draw.text((MARGIN + 50, y), clip(text, small, width - 2 * MARGIN - 200), font=small, fill=64 if kind == "text" else 0)
         draw.text((width - MARGIN, y), at, font=small, fill=96, anchor="ra")
     draw.text((MARGIN, FEED_TOP + len(feed.lines) * LINE), f"● {feed.status}", font=small, fill=0)
     return image
