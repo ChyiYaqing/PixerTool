@@ -22,5 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: apt-get update -q && apt-get install -yq --no-install-recommends ffmpeg  # for the encoder test
+      - run: python -m pip install --no-cache-dir "Pillow>=10.1"  # run pixer.draw and examples tests too
       - run: python -m unittest discover -s tests
       - run: sh -n misc/pixer-deploy.sh  # the Pi runs it from cron; at least make sure it parses

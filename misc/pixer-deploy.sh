@@ -29,7 +29,7 @@ report() {  # log "$1" for this commit unless it was the last thing logged
 [ "$(cat "$SEEN" 2>/dev/null)" = "$sha failed on the Pi" ] && exit 1
 
 # success, pending or failed, from the CI check runs on this commit.
-verdict=$(python3 - "$sha" "$CHECKS" <<'PY'
+verdict=$(python3 - "$sha" "$CHECKS" 2>> "$LOG" <<'PY'
 import json, sys, urllib.request
 sha, wanted = sys.argv[1], set(sys.argv[2].splitlines())
 url = f"https://api.github.com/repos/ChyiYaqing/PixerTool/commits/{sha}/check-runs?filter=latest&per_page=100"  # latest run of each check
@@ -54,7 +54,7 @@ esac
   date
   # --ff-only also "succeeds" when the target is behind HEAD, so check where HEAD ended up.
   if ! git merge -q --ff-only "$sha" || [ "$(git rev-parse HEAD)" != "$sha" ]; then
-    echo "cannot fast-forward $prev to $sha"
+    report "cannot fast-forward $prev to $sha"
     exit 1
   fi
   git log --oneline -1
@@ -72,18 +72,19 @@ esac
   fi
   # The photo page runs all the time, so it only picks up new code when restarted.
   if ! git diff --quiet "$prev" "$sha" -- pixer_web.py pixer_upload.py; then
-    # Anchored, so it matches the server itself and not a shell whose command line mentions it.
+    # Anchored and user-scoped, so it matches only this user's server process.
+    uid=$(id -u)
     web_re='^python3 pixer_web\.py( |$)'
-    pkill -f "$web_re"
+    pkill -u "$uid" -f "$web_re"
     for _ in 1 2 3 4 5 6 7 8 9 10; do  # wait for the old one to free the port
-      pgrep -f "$web_re" > /dev/null || break
+      pgrep -u "$uid" -f "$web_re" > /dev/null || break
       sleep 1
     done
-    if pgrep -f "$web_re" > /dev/null; then
+    if pgrep -u "$uid" -f "$web_re" > /dev/null; then
       echo "the old pixer_web.py did not stop; it keeps serving the previous code"
     else
       # Same command as the @reboot line in crontab.
-      nohup python3 pixer_web.py --host 10.1.7.102 --min-battery 20 >> "$HOME/pixer-web.log" 2>&1 &
+      nohup python3 pixer_web.py --host 10.1.7.102 --min-battery 20 </dev/null >> "$HOME/pixer-web.log" 2>&1 &
       web=$!
       sleep 5
       if kill -0 "$web" 2> /dev/null; then  # the new process, not an old one that lingered

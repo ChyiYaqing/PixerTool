@@ -40,13 +40,13 @@ picture.
 
 The package also does what pixer_upload.py and pixer_firmware.py do:
 
-- discover(network=None): the frames that answer on a network, by default this computer's /24.
+- discover(network=None, port=6000): the frames that answer on a network, by default this computer's /24.
 - setup_wifi(ssid, password): from the frame's hotspot, join it to a WPA2 network.
 - patch_firmware(stock): the stock MCU image, patched for flash-free and partial updates.
-- Pixer.ping() and Pixer.battery(): whether the frame answers, and its battery level.
+- Pixer.ping(), Pixer.battery(), and Pixer.status(): reachability, battery level, and firmware versions.
 - Pixer.show(path, fit=..., orientation=...): the command line's --fit and --orientation for a file.
 - Pixer.clear(): the whole panel white, with the stock redraw.
-- Pixer.send(image, waveform=..., region=None): the picture or a rectangle of it as given, with that waveform.
+- Pixer.send(image, waveform=..., region=None, fit=..., orientation=...): the picture or a rectangle of it as given, with that waveform.
 - Pixer.install_firmware(stock, slot=..., restore=False): write the patched (or stock) firmware to the MCU slot
   the frame is not running. The frame restarts.
 - Pixer(min_battery=...): below it, show, clear, and send raise LowBattery and send nothing.

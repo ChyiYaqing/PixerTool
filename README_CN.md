@@ -177,13 +177,13 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 
 这个包也能做 `pixer_upload.py` 和 `pixer_firmware.py` 能做的事：
 
-- `pixer.discover(network=None)`：找出 `network`（比如 `"10.1.7.0/24"`）上应答的相框，默认扫描本机所在的 /24。
+- `pixer.discover(network=None, port=6000)`：找出 `network`（比如 `"10.1.7.0/24"`）上应答的相框，默认扫描本机所在的 /24。
 - `pixer.setup_wifi(ssid, password)`：连着相框热点时，让相框加入一个 WPA2 网络，返回相框的设备标识。
 - `pixer.patch_firmware(stock)`：给原厂 MCU 固件打补丁，支持不闪屏和局部刷新。
-- `frame.ping()` 和 `frame.battery()`：相框是否应答，以及电量百分比。
+- `frame.ping()`、`frame.battery()` 和 `frame.status()`：相框是否应答、电量百分比，以及电量与各固件版本。
 - `frame.show(path, fit="contain", orientation="portrait")`：对文件使用命令行的 `--fit` 和 `--orientation`。
 - `frame.clear()`：用原厂重画把整屏刷白。
-- `frame.send(image, waveform="3", region=None)`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
+- `frame.send(image, waveform="3", region=None, fit="cover", orientation="auto")`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
 - `frame.install_firmware(stock, slot=3, restore=False)`：用原厂 `pixer.bin` 生成补丁固件（`restore=True` 时直接用原厂固件），写入相框当前没在运行的 MCU 槽位，然后相框重启。其他镜像一律拒绝。7.8 寸相框重启后可能掉出局域网，要长按 15 秒重置并重新 `setup_wifi`。
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`：电量低于 20% 时，`show`、`clear` 和 `send` 抛出 `LowBattery`，什么都不发送。
 
@@ -369,7 +369,7 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | `--dither {app,floyd-steinberg,atkinson,none}` | `app` | 16 级灰度抖动算法，详见[选择抖动算法](#选择抖动算法)。 |
 | `--host` / `--port` | `192.168.1.1` / `6000` | 相框地址与端口，默认适用于热点直连模式。 |
 | `--waveform {0-9}` | 关闭 | 用该编号的显示波形重画，且不先填白。需要[打过补丁的固件](#不闪屏刷新)，原厂固件会忽略。 |
-| `--region X,Y,W,H` | 关闭 | 只发送图片里的这个矩形（坐标按 `--fit` 处理后的画面计算），会扩大到 16 像素对齐的列，并且至少 5 个完整的 1 KiB 数据块。需要支持局部载入的[补丁固件](#不闪屏刷新)；原厂固件或只打了波形补丁的固件会把这些字节从整屏图片的起点开始载入，直到下次整屏上传。 |
+| `--region X,Y,W,H` | 关闭 | 只发送图片里的这个矩形（坐标按 `--fit` 处理后的画面计算），会扩大到 16 像素对齐的列，并且至少 5 个完整的 1 KiB 数据块。需要配合 `--waveform {0-9}` 使用（否则默认 `"d"` 会先将整屏填白）。需要支持局部载入的[补丁固件](#不闪屏刷新)；原厂固件或只打了波形补丁的固件会把这些字节从整屏图片的起点开始载入，直到下次整屏上传。 |
 | `--output-bin PATH` | — | 将打包后的 `imagebin` 数据保存到文件。 |
 | `--dry-run` | 关闭 | 仅转换图片，不连接相框。 |
 | `--min-battery PERCENT` | 关闭 | 上传前读取电量，低于 `PERCENT` 则跳过上传。 |
