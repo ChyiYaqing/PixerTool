@@ -1294,39 +1294,6 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(many_board.hero.key, "r14")
         self.assertEqual([r.key for r in many_board.rows], ["r13", "r12", "r11", "r10", "r09"])
 
-    def test_needs_clean_transitions(self) -> None:
-        empty_1000 = ab.build_board([], local_dt(0))
-        empty_1001 = ab.build_board([], local_dt(1))
-        work_a = ab.build_board([self._session("w1", state="thinking", minute=1)], local_dt(2))
-        work_b = ab.build_board(
-            [
-                self._session(
-                    "w1",
-                    state="running",
-                    tool="Bash",
-                    minute=2,
-                    transcript=(ab.TranscriptEntry(role="tool", title="Bash", text="pytest"),),
-                )
-            ],
-            local_dt(3),
-        )
-        w1_waiting = ab.build_board([self._session("w1", state="waiting", minute=3)], local_dt(4))
-        hero_a_t1 = ab.build_board([self._session("h1", state="waiting", minute=1)], local_dt(3))
-        hero_a_t2 = ab.build_board([self._session("h1", state="waiting", minute=1)], local_dt(4))
-        hero_b = ab.build_board([self._session("h2", state="waiting", minute=1)], local_dt(4))
-
-        self.assertTrue(ab.needs_clean(None, empty_1000))
-        self.assertFalse(ab.needs_clean(empty_1000, empty_1001))
-        self.assertTrue(ab.needs_clean(empty_1001, work_a))
-        self.assertFalse(ab.needs_clean(work_a, work_b))
-        self.assertTrue(ab.needs_clean(work_b, w1_waiting))
-        self.assertTrue(ab.needs_clean(w1_waiting, work_b))
-        self.assertTrue(ab.needs_clean(work_b, hero_a_t1))
-        self.assertFalse(ab.needs_clean(hero_a_t1, hero_a_t2))
-        self.assertTrue(ab.needs_clean(hero_a_t2, hero_b))
-        self.assertTrue(ab.needs_clean(hero_b, work_a))
-        self.assertTrue(ab.needs_clean(work_a, empty_1001))
-
 
 @unittest.skipIf(PIL is None, "the demos need Pillow")
 class PreviewTests(unittest.TestCase):
@@ -1553,6 +1520,67 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(working_img.getpixel((900, 160)), 48)
         # Transcript body contains rendered dark pixels and leaves clean gap above badge
         self.assertLess(working_img.crop((100, 320, 1700, 660)).getextrema()[0], 100)
+
+    def test_send_flash_free_never_uses_flashing_waveforms(self) -> None:
+        from PIL import Image, ImageDraw
+        import pixer as sdk
+
+        class FakeTarget:
+            def __init__(self, firmware: str = "partial") -> None:
+                self.firmware = firmware
+                self.dither = "none"
+                self.calls: list[tuple[str, object]] = []
+                self.fail = False
+
+            def send(self, image, *, waveform: str, region=None):
+                if self.fail:
+                    raise sdk.PixerError("busy")
+                self.calls.append((waveform, region))
+                kind = "region" if region is not None else "full"
+                return sdk.Update(kind, region, waveform, 1024)
+
+        img1 = Image.new("L", sdk.PANEL, 255)
+        img2 = img1.copy()
+        ImageDraw.Draw(img2).rectangle((1700, 60, 1800, 110), fill=0)
+
+        # Wide change spanning >50% of screen (top + bottom) still uses flash-free waveform "3"
+        img3 = img2.copy()
+        ImageDraw.Draw(img3).rectangle((100, 40, 1800, 100), fill=0)
+        ImageDraw.Draw(img3).rectangle((100, 1000, 1800, 1100), fill=0)
+
+        target = FakeTarget("partial")
+        ok, prev = ab.send_flash_free(target, img1, None)
+        self.assertTrue(ok)
+        self.assertIsNotNone(prev)
+        self.assertEqual(target.calls[-1], (sdk.FAST, None))
+
+        # Identical frame skips upload
+        ok, prev2 = ab.send_flash_free(target, img1, prev)
+        self.assertTrue(ok)
+        self.assertEqual(len(target.calls), 1)
+
+        # Small change sends a partial region with FAST waveform
+        ok, prev3 = ab.send_flash_free(target, img2, prev2)
+        self.assertTrue(ok)
+        self.assertEqual(target.calls[-1][0], sdk.FAST)
+        self.assertIsNotNone(target.calls[-1][1])
+
+        # >50% screen change still uses FAST waveform (never "2" or "d")
+        ok, prev4 = ab.send_flash_free(target, img3, prev3)
+        self.assertTrue(ok)
+        self.assertEqual(target.calls[-1][0], sdk.FAST)
+
+        # PixerError resets previous frame to None so next retry resyncs cleanly with FAST
+        target.fail = True
+        ok, prev5 = ab.send_flash_free(target, img1, prev4)
+        self.assertFalse(ok)
+        self.assertIsNone(prev5)
+
+        # Waveform firmware sends full frame with FAST waveform
+        wf_target = FakeTarget("waveform")
+        ok, _ = ab.send_flash_free(wf_target, img3, prev3)
+        self.assertTrue(ok)
+        self.assertEqual(wf_target.calls[-1], (sdk.FAST, None))
 
 
 if __name__ == "__main__":

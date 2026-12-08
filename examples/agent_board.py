@@ -5,8 +5,8 @@
 
 Sessions are sorted in reverse chronological order (most recently active first).
 Session #1 is always expanded in the top card with its recent transcript; sessions
-#2..#6 sit compactly below. Routine ticks redraw with partial refresh; layout or
-polarity switches clean.
+#2..#6 sit compactly below. On partial/waveform firmware, every update uses the
+flash-free waveform (no full-screen clean/flashing redraws).
 """
 
 from __future__ import annotations
@@ -21,8 +21,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 _EXAMPLES_DIR = str(Path(__file__).resolve().parent)
-if _EXAMPLES_DIR not in sys.path:
-    sys.path.insert(0, _EXAMPLES_DIR)
+_ROOT_DIR = str(Path(__file__).resolve().parents[1])
+for _path in (_ROOT_DIR, _EXAMPLES_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 import claude_sessions as cs  # noqa: E402
 
@@ -1267,20 +1269,50 @@ def build_board(sessions: list[AgentSession], now: datetime) -> Board:
     )
 
 
-def needs_clean(prev: Optional[Board], curr: Board) -> bool:
-    """Full GC16 clean refresh on first frame, layout/hero switch, or banner polarity change."""
-    if prev is None:
-        return True
-    if (prev.hero is None) != (curr.hero is None):
-        return True
-    if prev.hero is not None and curr.hero is not None:
-        if prev.hero.key != curr.hero.key:
-            return True
-        if (prev.hero.state == "waiting") != (curr.hero.state == "waiting"):
-            return True
-    prev_empty = (prev.waiting_count + prev.working_count) == 0
-    curr_empty = (curr.waiting_count + curr.working_count) == 0
-    return prev_empty != curr_empty
+def _pack_panel(image, dither: str = "none") -> bytes:
+    import pixer_upload as _pixer
+
+    width, height = image.size
+    plain = image.tobytes() if getattr(image, "mode", None) == "L" else image.convert("L").tobytes()
+    levels = _pixer.quantize_gray(_pixer.neutral_gray(plain, rounded=dither != "app"), width, height, dither)
+    return _pixer.pack_4bit(levels, width, height)
+
+
+def send_flash_free(target, image, previous: Optional[bytes]) -> tuple[bool, Optional[bytes]]:
+    """Push image without flashing full redraws on partial/waveform firmware."""
+    import pixer as _sdk
+    import pixer_upload as _pixer
+
+    if target.firmware == "stock":
+        from common import send
+
+        return send(target, image, clean=False), None
+
+    current = _pack_panel(image, dither=getattr(target, "dither", "none"))
+    box = None
+    if previous is not None and len(previous) == len(current):
+        box = _sdk.changed_box(previous, current)
+        if box is None:
+            return True, previous
+
+    region = None
+    if target.firmware == "partial" and box is not None:
+        try:
+            area = _pixer.panel_region(box, *_sdk.PANEL)
+        except ValueError:
+            area = None
+        if area is not None and area.width * area.height < _sdk.PANEL[0] * _sdk.PANEL[1]:
+            region = box
+
+    try:
+        update = target.send(image, waveform=_sdk.FAST, region=region)
+    except _sdk.PixerError as exc:
+        print(f"not shown: {exc}", file=sys.stderr, flush=True)
+        return False, None
+    where = f" at {tuple(update.region)}" if update.region else ""
+    wf = f" (wf {update.waveform})" if update.waveform else ""
+    print(f"{update.kind}{where}: {update.sent} bytes{wf}", flush=True)
+    return True, current
 
 
 class Monitor:
@@ -1679,7 +1711,9 @@ def render(args, board: Board):
 
 
 def main() -> None:
-    from common import frame, parser, preview, send
+    from common import frame, parser, preview
+    import pixer as _sdk
+    import pixer_upload as _pixer
 
     cli = parser(__doc__.splitlines()[0])
     cli.add_argument(
@@ -1715,13 +1749,20 @@ def main() -> None:
         active=timedelta(minutes=args.active_minutes),
     )
     shown: Optional[Board] = None
+    prev_frame: Optional[bytes] = None
+    if target is not None and target.firmware == "partial":
+        existing = _sdk.shown_frame(_pixer.frame_id(target.host, target.port))
+        if existing is not None:
+            prev_frame = existing.picture
     while True:
         now = datetime.now()
         current = build_board(monitor.poll(now), now)
         if target is None:
             return preview(render(args, current), args.preview)
-        if current != shown and send(target, render(args, current), clean=needs_clean(shown, current)):
-            shown = current
+        if current != shown:
+            ok, prev_frame = send_flash_free(target, render(args, current), prev_frame)
+            if ok:
+                shown = current
         time.sleep(2)
 
 
