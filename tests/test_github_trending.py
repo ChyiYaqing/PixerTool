@@ -81,9 +81,9 @@ class SummariseTests(unittest.TestCase):
         url, _, data, _ = get.call_args.args
         self.assertEqual(url, "http://mini:8080/v1/chat/completions")
         sent = json.loads(data)
-        self.assertEqual((sent["model"], sent["temperature"], sent["chat_template_kwargs"],
+        self.assertEqual((sent["model"], sent["temperature"], sent["reasoning_effort"],
                           sent["response_format"]["json_schema"]["schema"]),
-                         ("qwen", 0.2, {"enable_thinking": False}, trending.SCHEMA))
+                         ("qwen", 0.2, "none", trending.SCHEMA))
         self.assertIn("<readme>\nREADME\n</readme>", sent["messages"][1]["content"])
 
     def test_points_as_a_string_is_an_error(self):

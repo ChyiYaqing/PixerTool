@@ -87,7 +87,7 @@ def chat(llm: str, model: str, system: str, user: str, schema: dict, temperature
          timeout: float = 300):
     """The JSON reply of an OpenAI-compatible server (llama.cpp, Ollama), constrained to the schema."""
     body = {
-        "model": model, "temperature": temperature, "chat_template_kwargs": {"enable_thinking": False},
+        "model": model, "temperature": temperature, "reasoning_effort": "none",
         "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}},
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
