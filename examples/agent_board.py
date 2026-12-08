@@ -14,7 +14,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
@@ -113,6 +113,8 @@ class _Transcript:
     ignored: bool = False
     seen_any: bool = False
     input_call_id: str = ""
+    async_question: str = ""
+    ag_pending: list[str] = field(default_factory=list)
 
 
 def _line(text: str) -> str:
@@ -164,13 +166,13 @@ def _extract_question(raw: object) -> str:
     if isinstance(questions, list):
         for item in questions:
             if isinstance(item, dict):
-                for key in ("question", "prompt", "header"):
+                for key in ("question", "title", "prompt", "header"):
                     val = item.get(key)
                     if isinstance(val, str) and val.strip():
                         return val.strip()
             elif isinstance(item, str) and item.strip():
                 return item.strip()
-    for key in ("question", "prompt", "message"):
+    for key in ("question", "title", "prompt", "message"):
         val = raw.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -230,16 +232,23 @@ def _read_transcript(
         return
     with tracked.path.open("rb") as fh:
         if tracked.offset == 0 and size > TAIL:
-            first_line = fh.readline()
-            if first_line.endswith(b"\n"):
+            tail_start = size - TAIL - 1
+            for _ in range(25):
+                if fh.tell() >= tail_start:
+                    break
+                header_line = fh.readline()
+                if not header_line.endswith(b"\n"):
+                    break
                 try:
-                    apply_entry(tracked, json.loads(first_line))
+                    apply_entry(tracked, json.loads(header_line))
                 except (ValueError, KeyError, TypeError, AttributeError):
-                    pass
+                    continue
                 if tracked.ignored:
                     tracked.offset = size
                     return
-            fh.seek(size - TAIL - 1)
+                if tracked.title and tracked.project:
+                    break
+            fh.seek(tail_start)
             fh.readline()
             tracked.offset = fh.tell()
         else:
@@ -354,6 +363,7 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
         tracked.state = "thinking"
         tracked.needs_input = False
         tracked.tool = ""
+        tracked.ag_pending.clear()
         if at is not None:
             tracked.updated = at
     elif entry_type == "PLANNER_RESPONSE":
@@ -366,6 +376,8 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                         if project:
                             tracked.project = project
                             break
+            names = [str(call.get("name", "")) for call in tool_calls if isinstance(call, dict)]
+            tracked.ag_pending.extend(names)
             ask_call = next(
                 (call for call in tool_calls if isinstance(call, dict) and call.get("name") == "ask_question"),
                 None,
@@ -377,14 +389,13 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                 question = _extract_question(ask_call.get("args"))
                 if question:
                     tracked.message = _clean_text(question)
-            else:
-                last_call = tool_calls[-1] if isinstance(tool_calls[-1], dict) else {}
+            elif not tracked.needs_input:
                 tracked.state = "running"
-                tracked.needs_input = False
-                tracked.tool = str(last_call.get("name", ""))
+                tracked.tool = names[-1] if names else ""
             if at is not None:
                 tracked.updated = at
         elif entry.get("status") == "DONE":
+            tracked.ag_pending.clear()
             tracked.state = "waiting"
             tracked.needs_input = False
             tracked.tool = ""
@@ -400,12 +411,32 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                 tracked.state = "running"
                 if at is not None:
                     tracked.updated = at
-        elif status == "DONE" and (tracked.state == "running" or tracked.needs_input):
-            tracked.state = "thinking"
+        elif status in ("CANCELED", "CANCELLED"):
+            tracked.ag_pending.clear()
+            tracked.state = "waiting"
             tracked.needs_input = False
             tracked.tool = ""
             if at is not None:
                 tracked.updated = at
+        elif status in ("DONE", "ERROR"):
+            if tracked.ag_pending:
+                tracked.ag_pending.pop(0)
+            if "ask_question" in tracked.ag_pending:
+                tracked.state = "waiting"
+                tracked.needs_input = True
+                tracked.tool = "ask_question"
+            elif tracked.ag_pending:
+                tracked.state = "running"
+                tracked.needs_input = False
+                tracked.tool = tracked.ag_pending[-1]
+                if at is not None:
+                    tracked.updated = at
+            elif tracked.state == "running" or tracked.needs_input:
+                tracked.state = "thinking"
+                tracked.needs_input = False
+                tracked.tool = ""
+                if at is not None:
+                    tracked.updated = at
 
 
 def poll_antigravity(
@@ -486,16 +517,22 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
             tracked.needs_input = False
             tracked.tool = ""
             tracked.input_call_id = ""
+            tracked.async_question = ""
             if at is not None:
                 tracked.updated = at
         elif ptype == "task_complete":
             tracked.state = "waiting"
-            tracked.needs_input = False
-            tracked.tool = ""
             tracked.input_call_id = ""
-            msg = _clean_text(str(payload.get("last_agent_message") or ""))
-            if msg:
-                tracked.message = msg
+            if tracked.async_question:
+                tracked.needs_input = True
+                tracked.tool = "request_user_input_async"
+                tracked.message = tracked.async_question
+            else:
+                tracked.needs_input = False
+                tracked.tool = ""
+                msg = _clean_text(str(payload.get("last_agent_message") or ""))
+                if msg:
+                    tracked.message = msg
             if at is not None:
                 tracked.updated = at
         elif ptype == "turn_aborted":
@@ -503,27 +540,35 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
             tracked.needs_input = False
             tracked.tool = ""
             tracked.input_call_id = ""
+            tracked.async_question = ""
             if at is not None:
                 tracked.updated = at
     elif entry_type == "response_item":
         if ptype in ("function_call", "custom_tool_call"):
             name = str(payload.get("name", ""))
-            if name == "request_user_input":
+            if name in ("request_user_input", "request_user_input_async"):
                 tracked.state = "waiting"
                 tracked.needs_input = True
                 tracked.tool = name
                 tracked.input_call_id = str(payload.get("call_id", ""))
                 question = _extract_question(payload.get("arguments")) or _extract_question(payload.get("input"))
-                if question:
-                    tracked.message = _clean_text(question)
-            else:
+                cleaned_q = _clean_text(question) if question else ""
+                if cleaned_q:
+                    tracked.message = cleaned_q
+                if name == "request_user_input_async":
+                    tracked.async_question = cleaned_q or tracked.message or "等待你的选择"
+                if at is not None:
+                    tracked.updated = at
+            elif not tracked.async_question:
                 tracked.state = "running"
                 tracked.needs_input = False
                 tracked.tool = name
-            if at is not None:
-                tracked.updated = at
+                if at is not None:
+                    tracked.updated = at
         elif ptype in ("function_call_output", "custom_tool_call_output"):
             call_id = str(payload.get("call_id", ""))
+            if tracked.async_question:
+                return
             if tracked.needs_input and (not tracked.input_call_id or call_id == tracked.input_call_id):
                 tracked.state = "thinking"
                 tracked.needs_input = False
@@ -540,9 +585,17 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
             text = _codex_message_text(payload.get("content"))
             role = payload.get("role")
             if role == "user":
-                if text and not text.startswith(_CODEX_SKIP_PREFIXES) and not tracked.title:
-                    tracked.title = _line(text)
-            elif role == "assistant" and text:
+                if text and not text.startswith(_CODEX_SKIP_PREFIXES):
+                    if not tracked.title:
+                        tracked.title = _line(text)
+                    if tracked.async_question:
+                        tracked.async_question = ""
+                        tracked.needs_input = False
+                        tracked.tool = ""
+                        tracked.state = "thinking"
+                        if at is not None:
+                            tracked.updated = at
+            elif role == "assistant" and text and not tracked.async_question:
                 cleaned = _clean_text(text)
                 if cleaned:
                     tracked.message = cleaned

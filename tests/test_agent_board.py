@@ -21,8 +21,11 @@ except ImportError:
 CWD = "/work/PixerTool"
 
 
+_BASE = datetime.now().replace(microsecond=0) - timedelta(minutes=5)
+
+
 def iso(minute: int, second: int = 0) -> str:
-    return datetime(2026, 12, 8, 10, minute, second).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return (_BASE + timedelta(minutes=minute, seconds=second)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def local_dt(minute: int, second: int = 0) -> datetime:
@@ -306,6 +309,63 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(s.title, "重来")
         self.assertEqual(s.state, "thinking")
 
+    def test_parallel_ask_question_and_error_or_canceled_tools(self) -> None:
+        path = self._transcript("conv-par")
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "检查部署", "created_at": iso(0)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "git status"}},
+                    {"name": "ask_question", "args": {"questions": [{"question": "是否合并 PR？"}]}},
+                ],
+                "created_at": iso(1),
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": iso(1, 5)},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        self.assertEqual(s.state, "waiting")
+        self.assertTrue(s.needs_input)
+        self.assertEqual(s.message, "是否合并 PR？")
+
+        write_jsonl(path, {"step_index": 3, "type": "GENERIC", "status": "DONE", "created_at": iso(2)})
+        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        self.assertEqual(s.state, "thinking")
+        self.assertFalse(s.needs_input)
+
+        write_jsonl(
+            path,
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "make"}}],
+                "created_at": iso(2, 10),
+            },
+            {"step_index": 5, "type": "GENERIC", "status": "ERROR", "created_at": iso(2, 20)},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        self.assertEqual(s.state, "thinking")
+        self.assertEqual(s.tool, "")
+
+        write_jsonl(
+            path,
+            {
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "sleep 60"}}],
+                "created_at": iso(2, 30),
+            },
+            {"step_index": 7, "type": "GENERIC", "status": "CANCELED", "created_at": iso(2, 40)},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        self.assertEqual(s.state, "waiting")
+        self.assertEqual(s.tool, "")
+
 
 class CodexAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -395,6 +455,84 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertFalse(s.needs_input)
         self.assertEqual(s.tool, "")
         self.assertEqual(s.message, "全部单元测试已通过。")
+
+    def test_async_user_input_and_large_transcript_original_title(self) -> None:
+        path = self._path("async")
+        write_jsonl(
+            path,
+            {"timestamp": iso(0), "type": "session_meta", "payload": {"cwd": CWD}},
+            {
+                "timestamp": iso(0, 1),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "初始标题"}]},
+            },
+            {"timestamp": iso(1), "type": "event_msg", "payload": {"type": "task_started"}},
+            {
+                "timestamp": iso(2),
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "name": "request_user_input_async",
+                    "call_id": "call_async",
+                    "arguments": json.dumps({"questions": [{"title": "采用哪种迁移方式？", "options": ["A", "B"]}]}, ensure_ascii=False),
+                },
+            },
+            {
+                "timestamp": iso(2, 5),
+                "type": "response_item",
+                "payload": {"type": "function_call_output", "call_id": "call_async", "output": '{"accepted":true}'},
+            },
+            {
+                "timestamp": iso(2, 10),
+                "type": "response_item",
+                "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c_bg", "input": "ls"},
+            },
+            {
+                "timestamp": iso(2, 20),
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "last_agent_message": "后台检查已完成"},
+            },
+        )
+        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        self.assertEqual(s.state, "waiting")
+        self.assertTrue(s.needs_input)
+        self.assertEqual(s.message, "采用哪种迁移方式？")
+
+        write_jsonl(
+            path,
+            {
+                "timestamp": iso(3),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "选方案 A"}]},
+            },
+        )
+        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        self.assertEqual(s.state, "thinking")
+        self.assertFalse(s.needs_input)
+
+        big = self._path("big")
+        write_jsonl(
+            big,
+            {"timestamp": iso(0), "type": "session_meta", "payload": {"cwd": CWD}},
+            {
+                "timestamp": iso(0, 1),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "最初的任务标题"}]},
+            },
+            {
+                "timestamp": iso(1),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "x" * 600}]},
+            },
+            {"timestamp": iso(2), "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "尾部完成"}},
+        )
+        original_tail = ab.TAIL
+        ab.TAIL = 300
+        self.addCleanup(setattr, ab, "TAIL", original_tail)
+        fresh_known: dict = {}
+        sessions = {Path(x.key.split(":", 1)[1]).stem: x for x in ab.poll_codex(self.root, fresh_known, datetime.now())}
+        self.assertEqual(sessions["big"].title, "最初的任务标题")
+        self.assertEqual(sessions["big"].message, "尾部完成")
 
     def test_turn_aborted_fallback_assistant_message_and_stale_filtered(self) -> None:
         active_path = self._path("aborted")
