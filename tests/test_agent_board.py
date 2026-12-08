@@ -1635,6 +1635,31 @@ class PreviewTests(unittest.TestCase):
             ab.render(args, ab.build_board([long_model_session], local_dt(15)))
         self.assertTrue(any("需要确认" in t and "now" in t for t in drawn_texts))
 
+        # Waiting sessions emphasize Line 1 with bold weight and pure black (0), darker than working rows
+        captured_styles: list[tuple[str, object, int, int]] = []
+
+        def capture_style(self_draw, xy, text, *a, **kw):
+            captured_styles.append((str(text), kw.get("font"), int(kw.get("fill", 0)), int(kw.get("stroke_width", 0))))
+            return orig_text(self_draw, xy, text, *a, **kw)
+
+        mixed = [
+            ab.AgentSession(
+                agent=ab.AGENT_CLAUDE, key="m:run", project="RunProj", title="运行中",
+                state="running", needs_input=False, tool="Bash", message="", updated=local_dt(15),
+            ),
+            ab.AgentSession(
+                agent=ab.AGENT_CODEX, key="m:wait", project="WaitProj", title="等你回复",
+                state="waiting", needs_input=False, tool="", message="请确认", updated=local_dt(14),
+            ),
+        ]
+        with patch.object(ImageDraw.ImageDraw, "text", capture_style):
+            ab.render(args, ab.build_board(mixed, local_dt(15)))
+        run_head = next(item for item in captured_styles if item[0] == ab.AGENT_CLAUDE)
+        wait_head = next(item for item in captured_styles if item[0] == ab.AGENT_CODEX)
+        self.assertEqual(wait_head[2], 0)
+        self.assertGreater(run_head[2], wait_head[2])
+        self.assertTrue(wait_head[1] is not run_head[1] or wait_head[3] > run_head[3])
+
     def test_send_flash_free_never_uses_flashing_waveforms(self) -> None:
         from PIL import Image
         import pixer as sdk

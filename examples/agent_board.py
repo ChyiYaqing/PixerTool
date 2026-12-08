@@ -1361,6 +1361,26 @@ def _format_right_meta(card: SessionCard, right_font, max_width: int) -> str:
     return clip(sep.join(parts), right_font, max_width)
 
 
+_BOLD_FONTS: tuple[tuple[str, int], ...] = (
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 0),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
+    ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+)
+
+
+def _bold_font(size: int, font_path: Optional[str], fallback):
+    from PIL import ImageFont
+
+    if not font_path:
+        for candidate, idx in _BOLD_FONTS:
+            if Path(candidate).is_file():
+                try:
+                    return ImageFont.truetype(candidate, size, index=idx), 0
+                except OSError:
+                    continue
+    return fallback(size), 1
+
+
 def render(args, board: Board):
     import common  # noqa: F401
     from pixer.draw import SIZE, canvas, clip, font, wrap
@@ -1369,6 +1389,7 @@ def render(args, board: Board):
     width, height = SIZE
     font_path = getattr(args, "font", None)
     fonts: dict[int, object] = {}
+    bold_fonts: dict[int, tuple[object, int]] = {}
 
     def get_font(size: int):
         cached = fonts.get(size)
@@ -1377,9 +1398,17 @@ def render(args, board: Board):
             fonts[size] = cached
         return cached
 
+    def get_bold(size: int) -> tuple[object, int]:
+        cached = bold_fonts.get(size)
+        if cached is None:
+            cached = _bold_font(size, font_path, get_font)
+            bold_fonts[size] = cached
+        return cached
+
     # Top header matching elink-ai Agent Sessions style
     _draw_terminal_icon(draw, MARGIN, 48, 46, 38)
-    draw.text((MARGIN + 64, 67), "Agent Sessions", font=get_font(48), fill=0, anchor="lm")
+    title_f, title_sw = get_bold(48)
+    draw.text((MARGIN + 64, 67), "Agent Sessions", font=title_f, fill=0, anchor="lm", stroke_width=title_sw, stroke_fill=0)
 
     clock_font = get_font(38)
     draw.text((width - MARGIN, 67), board.clock, font=clock_font, fill=64, anchor="rm")
@@ -1441,8 +1470,11 @@ def render(args, board: Board):
     content_w = (width - MARGIN) - content_x
 
     name_font = get_font(40)
+    name_bold, name_sw = get_bold(40)
     proj_font = get_font(34)
+    proj_bold, proj_sw = get_bold(34)
     right_font = get_font(30)
+    right_bold, right_sw = get_bold(30)
     meta_font = get_font(28)
     prev_font = get_font(34)
     prev_lh = 44
@@ -1469,28 +1501,57 @@ def render(args, board: Board):
 
     cur_y = y_start
     for idx, (card, lines, has_meta, body_h) in enumerate(blocks):
-        is_working = card.state != "waiting"
-        is_ask = card.state == "waiting" and card.needs_input
+        is_waiting = card.state == "waiting"
 
-        pet_fill = 0 if (is_working or is_ask) else 104
+        pet_fill = 0 if is_waiting else 72
         _draw_pet(draw, card.agent, MARGIN, cur_y + 8, cell=4, body_fill=pet_fill, eye_fill=255)
 
         line1_mid = cur_y + 24
+        row_name_f, row_name_sw = (name_bold, name_sw) if is_waiting else (name_font, 0)
+        row_proj_f, row_proj_sw = (proj_bold, proj_sw) if is_waiting else (proj_font, 0)
+        row_right_f, row_right_sw = (right_bold, right_sw) if is_waiting else (right_font, 0)
+
         max_right_w = int(content_w * 0.56)
-        right_txt = _format_right_meta(card, right_font, max_right_w)
-        right_fill = 0 if (is_working or is_ask) else 96
-        draw.text((width - MARGIN, line1_mid), right_txt, font=right_font, fill=right_fill, anchor="rm")
-        right_w = int(right_font.getlength(right_txt)) + 28
+        right_txt = _format_right_meta(card, row_right_f, max_right_w)
+        right_fill = 0 if is_waiting else 88
+        draw.text(
+            (width - MARGIN, line1_mid),
+            right_txt,
+            font=row_right_f,
+            fill=right_fill,
+            anchor="rm",
+            stroke_width=row_right_sw,
+            stroke_fill=right_fill,
+        )
+        right_w = int(row_right_f.getlength(right_txt)) + 28
 
         avail_left = max(120, (width - MARGIN - right_w) - content_x)
-        agent_shown = clip(card.agent, name_font, avail_left)
-        draw.text((content_x, line1_mid), agent_shown, font=name_font, fill=0, anchor="lm")
+        agent_shown = clip(card.agent, row_name_f, avail_left)
+        agent_fill = 0 if is_waiting else 48
+        draw.text(
+            (content_x, line1_mid),
+            agent_shown,
+            font=row_name_f,
+            fill=agent_fill,
+            anchor="lm",
+            stroke_width=row_name_sw,
+            stroke_fill=agent_fill,
+        )
         if card.project and agent_shown:
-            agent_w = int(name_font.getlength(agent_shown))
+            agent_w = int(row_name_f.getlength(agent_shown))
             proj_x = content_x + agent_w + 14
             rem = (width - MARGIN - right_w) - proj_x
             if rem > 60:
-                draw.text((proj_x, line1_mid + 2), clip(f"· {card.project}", proj_font, rem), font=proj_font, fill=88, anchor="lm")
+                proj_fill = 32 if is_waiting else 104
+                draw.text(
+                    (proj_x, line1_mid + 2),
+                    clip(f"· {card.project}", row_proj_f, rem),
+                    font=row_proj_f,
+                    fill=proj_fill,
+                    anchor="lm",
+                    stroke_width=row_proj_sw,
+                    stroke_fill=proj_fill,
+                )
 
         ly = cur_y + 54
         if has_meta:
@@ -1523,7 +1584,7 @@ def render(args, board: Board):
         else:
             ly += 8
 
-        prev_fill = 16 if (idx == 0 or is_ask) else 48
+        prev_fill = 16 if is_waiting else 56
         for line in lines:
             draw.text((content_x, ly), line, font=prev_font, fill=prev_fill)
             ly += prev_lh
