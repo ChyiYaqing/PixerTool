@@ -306,6 +306,7 @@ first picture without sending it.
 | `progress.py` | A progress bar that fills in steps |
 | `radar.py` | Live flights around a place (Narita by default) from adsb.fi's open ADS-B data, on a still coastline map; each update moves one plane, about 0.7 s a 10 KB rectangle on partial firmware |
 | `claude_sessions.py` | What the Claude Code sessions on this computer are doing: the other sessions above, and the followed session's prompts, tool calls and replies, a line each |
+| `agent_board.py` | Waiting-first board across Claude Code, Antigravity, and Codex sessions on this computer: puts the agent waiting for your reply (how long and what it asks) on top, with remaining sessions in a compact list below |
 
 On partial firmware each redraw sends an aligned rectangle around everything
 that changed, such as the digits and, at midnight, the date.
