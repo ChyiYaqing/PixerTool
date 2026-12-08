@@ -1018,6 +1018,39 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertIsNone(sessions[0].metrics.context_tokens)
         self.assertAlmostEqual(sessions[0].metrics.cache_hit_rate or 0.0, 0.9, places=4)
 
+        # Single-request total_tokens takes precedence over input_tokens for context_tokens
+        write_jsonl(
+            parent_path,
+            {
+                "timestamp": iso(2, 20),
+                "type": "token_usage_record",
+                "payload": {
+                    "model": "gpt-6.2-sol",
+                    "usage": {"input_tokens": 110000, "output_tokens": 8000, "total_tokens": 118000},
+                },
+            },
+        )
+        s = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))[0]
+        self.assertEqual(s.metrics.context_tokens, 118000)
+
+        write_jsonl(
+            parent_path,
+            {
+                "timestamp": iso(2, 30),
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "last_token_usage": {"input_tokens": 120000, "output_tokens": 12000, "total_tokens": 132000},
+                        "total_token_usage": {"input_tokens": 570000, "cached_input_tokens": 513000},
+                    },
+                },
+            },
+        )
+        s = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))[0]
+        self.assertEqual(s.metrics.context_tokens, 132000)
+        self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 0.9, places=4)
+
     def test_transcript_extraction_and_task_complete_dedup(self) -> None:
         path = self._path("tr")
         write_jsonl(
@@ -1581,6 +1614,27 @@ class PreviewTests(unittest.TestCase):
             self.assertTrue(any(f"> You: UniqueTask{i}" in t for t in drawn_texts), f"missing preview for row {i}")
             self.assertTrue(any("claude-opus-5-5" in t for t in drawn_texts))
 
+        # Very long model name clips model first so status ("需要确认") and age ("now") stay visible
+        long_model_session = ab.AgentSession(
+            agent=ab.AGENT_CODEX,
+            key="m:long",
+            project="PixerTool",
+            title="等待确认",
+            state="waiting",
+            needs_input=True,
+            tool="request_user_input",
+            message="确认合并？",
+            updated=local_dt(15),
+            metrics=ab.SessionMetrics(
+                model="very-long-custom-enterprise-provider-model-name-v99-preview-extended-edition",
+                context_tokens=50_000,
+            ),
+        )
+        drawn_texts.clear()
+        with patch.object(ImageDraw.ImageDraw, "text", capture_text):
+            ab.render(args, ab.build_board([long_model_session], local_dt(15)))
+        self.assertTrue(any("需要确认" in t and "now" in t for t in drawn_texts))
+
     def test_send_flash_free_never_uses_flashing_waveforms(self) -> None:
         from PIL import Image
         import pixer as sdk
@@ -1628,11 +1682,15 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(ab.send_flash_free(target, img, first=True))
         self.assertFalse(ab.send_flash_free(target, img, first=False))
 
-        # Stock firmware still uses common.send(..., clean=False)
+        # Stock firmware forces first frame sync (clean=True) and skips unchanged subsequent frames (clean=False)
         stock = FakeTarget("stock")
         stock.next_kind = "full"
         self.assertTrue(ab.send_flash_free(stock, img, first=True))
-        self.assertEqual(stock.show_calls, [{"clean": False, "flash": True}])
+        self.assertTrue(ab.send_flash_free(stock, img, first=False))
+        self.assertEqual(
+            stock.show_calls,
+            [{"clean": True, "flash": True}, {"clean": False, "flash": True}],
+        )
 
 
 if __name__ == "__main__":

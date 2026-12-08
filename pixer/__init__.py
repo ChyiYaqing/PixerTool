@@ -143,6 +143,11 @@ def plan(
     flash: bool = True,
 ) -> Update:
     """How to bring the panel from previous to current. Both are packed frames."""
+    if not flash:
+        if clean:
+            raise ValueError("clean redraws always flash")
+        if firmware == "stock":
+            raise ValueError("stock firmware always flashes; pass flash=True")
     if clean:
         return Update("full", None, CLEAN, len(current))
     box = None

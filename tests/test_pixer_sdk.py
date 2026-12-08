@@ -287,6 +287,10 @@ class ShowTests(unittest.TestCase):
             self.frame.show(Picture(), clean=True, flash=False)
         with self.assertRaises(ValueError):
             pixer.Pixer("10.0.0.9", firmware="stock").show(Picture(), flash=False)
+        with self.assertRaises(ValueError):
+            pixer.plan(None, self.blank, "partial", clean=True, flash=False)
+        with self.assertRaises(ValueError):
+            pixer.plan(None, self.blank, "stock", flash=False)
 
     def test_bad_counts_in_the_copy_keep_the_picture_but_count_as_unknown(self):
         for full_at, fast in (("nan", "1"), ("inf", "1"), ("1000", "-1"), ("soon", "1")):

@@ -903,9 +903,9 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
         if entry_type == "token_usage_record":
             usage = payload.get("usage")
             if isinstance(usage, dict):
-                inp = _nonneg_int(usage.get("input_tokens"))
-                if inp > 0:
-                    tracked.context_tokens = inp
+                ctx = _nonneg_int(usage.get("total_tokens")) or _nonneg_int(usage.get("input_tokens"))
+                if ctx > 0:
+                    tracked.context_tokens = ctx
                     tracked.codex_record_ctx = True
         return
 
@@ -931,9 +931,9 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
                 last = info.get("last_token_usage")
                 has_last_ctx = False
                 if isinstance(last, dict):
-                    inp = _nonneg_int(last.get("input_tokens"))
-                    if inp > 0:
-                        tracked.context_tokens = inp
+                    ctx = _nonneg_int(last.get("total_tokens")) or _nonneg_int(last.get("input_tokens"))
+                    if ctx > 0:
+                        tracked.context_tokens = ctx
                         has_last_ctx = True
                 tot = info.get("total_token_usage")
                 if isinstance(tot, dict):
@@ -1256,7 +1256,7 @@ def send_flash_free(target, image, *, first: bool = False) -> bool:
     if target.firmware == "stock":
         from common import send
 
-        return send(target, image, clean=False)
+        return send(target, image, clean=first)
 
     try:
         if first:
@@ -1342,15 +1342,22 @@ def _format_right_meta(card: SessionCard, right_font, max_width: int) -> str:
 
     sep = "  ·  "
     sep_w = int(right_font.getlength(sep))
-    age_w = int(right_font.getlength(card.time_label))
-    model_str = card.model
-    model_w = int(right_font.getlength(model_str)) if model_str else 0
+    age = card.time_label
+    age_w = int(right_font.getlength(age))
 
-    fixed_w = age_w + (model_w + sep_w if model_str else 0)
-    status_budget = max(80, max_width - fixed_w - sep_w)
-    shown_status = clip(card.status, right_font, status_budget)
+    status_cap = max(120, int(max_width * 0.45))
+    status_budget = max(0, min(status_cap, max_width - age_w - sep_w))
+    shown_status = clip(card.status, right_font, status_budget) if status_budget > 0 else ""
+    status_w = int(right_font.getlength(shown_status)) if shown_status else 0
 
-    parts = [p for p in (model_str, shown_status, card.time_label) if p]
+    shown_model = ""
+    if card.model:
+        tail_w = age_w + (status_w + sep_w if shown_status else 0)
+        model_budget = max_width - tail_w - sep_w
+        if model_budget >= 60:
+            shown_model = clip(card.model, right_font, model_budget)
+
+    parts = [p for p in (shown_model, shown_status, age) if p]
     return clip(sep.join(parts), right_font, max_width)
 
 
