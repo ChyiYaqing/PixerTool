@@ -1,8 +1,12 @@
 import http.client
 import io
 import json
+import re
+import shutil
 import signal
 import socket
+import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -19,6 +23,10 @@ pixer = pixer_web.pixer
 JPEG = b"\xff\xd8\xff\xe0 jpeg bytes"
 
 
+def ftyp(major, *compatible):
+    return struct.pack(">I4s4sI", 16 + 4 * len(compatible), b"ftyp", major, 0) + b"".join(compatible)
+
+
 def setUpModule():
     # Keep the tests' frame locks away from real uploads on this computer. Set the
     # attribute directly: some tests end with patch.stopall, which would undo a patch.
@@ -28,6 +36,57 @@ def setUpModule():
     pixer.LOCK_DIR = Path(folder.name)
     unittest.addModuleCleanup(setattr, pixer, "SHOWN_PATH", pixer.SHOWN_PATH)
     pixer.SHOWN_PATH = Path(folder.name) / "shown.png"
+
+
+class ImageFormatTests(unittest.TestCase):
+    def test_still_brands_are_valid_in_the_major_or_compatible_fields(self):
+        for brand in (b"heic", b"heix", b"mif1"):
+            with self.subTest(brand=brand):
+                self.assertIsNone(pixer_web.image_problem(ftyp(brand)))
+                self.assertIsNone(pixer_web.image_problem(ftyp(b"MiHE", brand)))
+        extended = struct.pack(">I4sQ4sI", 1, b"ftyp", 24, b"heic", 0)
+        self.assertIsNone(pixer_web.image_problem(extended))
+
+    def test_incomplete_boxes_and_nonimage_formats_are_rejected(self):
+        for body in (
+            ftyp(b"isom", b"mp42"), ftyp(b"mp42"), ftyp(b"qt  "),
+            ftyp(b"isom", b"heic"), ftyp(b"avif", b"mif1"), ftyp(b"avis", b"mif1"),
+            ftyp(b"mif1", b"avif"), ftyp(b"mif1", b"avis"),
+            ftyp(b"msf1"), ftyp(b"hevc"), ftyp(b"hevx"),
+            ftyp(b"junk") + b"heic",
+            ftyp(b"junk").replace(bytes(4), b"heic"), ftyp(b"heic", b"mif1")[:-1],
+            ftyp(b"heic").replace(b"\x00\x00\x00\x10", b"\x00\x00\x00\x11") + b"x",
+            b"\x00\x00\x00\x00ftypheic" + bytes(4),
+            b"\x00\x00\x00\x01ftypheic",
+            b"#EXTM3U\n#EXT-X-VERSION:3\nfile:///etc/passwd\n", b"GIF89a", b"unknown",
+        ):
+            with self.subTest(body=body):
+                self.assertIsNotNone(pixer_web.image_problem(body))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_real_heic_reaches_the_frame_with_portrait_dimensions(self):
+        version = subprocess.run(
+            ["ffprobe", "-version"], capture_output=True, text=True, check=False
+        ).stdout
+        match = re.search(r"ffprobe version n?(\d+)\.(\d+)", version)
+        if match and (int(match.group(1)), int(match.group(2))) < (7, 1):
+            self.skipTest(f"needs ffmpeg 7.1+ for HEIF Tile Grid (found {match.group(1)}.{match.group(2)})")
+        fixture = Path(__file__).parent / "fixtures" / "grid-rotated.heic"
+        body = fixture.read_bytes()
+        handler = pixer_web.UploadHandler.__new__(pixer_web.UploadHandler)
+        handler.server = unittest.mock.Mock(frame_host="10.0.0.5", frame_port=6000, min_battery=None)
+        handler.read_body = unittest.mock.Mock(return_value=body)
+        with unittest.mock.patch.multiple(
+            pixer, upload_payload=unittest.mock.DEFAULT, remember_shown=unittest.mock.DEFAULT
+        ) as mocks:
+            status, message = handler.receive(len(body), "contain")
+        if "No match for section 'stream_group" in message:
+            self.skipTest(message)
+        self.assertEqual(status, 200, message)
+        payload, width, height, _ = mocks["remember_shown"].call_args.args
+        self.assertEqual((width, height), (1404, 1872))
+        self.assertEqual(len(payload), 1_314_144)
+        self.assertEqual(mocks["upload_payload"].call_args.args, (payload, "10.0.0.5", 6000))
 
 
 class WebUploadTests(unittest.TestCase):
@@ -73,7 +132,7 @@ class WebUploadTests(unittest.TestCase):
     def test_page_offers_a_photo_picker(self):
         status, body = self.request("GET", "/")
         self.assertEqual(status, 200)
-        self.assertIn(b'type="file" accept="image/*"', body)
+        self.assertIn(b'type="file" accept="image/*,.heic,.heif"', body)
 
     def test_unknown_path_is_not_found(self):
         self.assertEqual(self.request("GET", "/etc/passwd")[0], 404)
@@ -274,19 +333,15 @@ class WebUploadTests(unittest.TestCase):
     def test_malformed_host_is_refused(self):
         self.assertEqual(self.post(headers={"Host": "[not-an-ip"})[0], 403)
 
-    def test_only_jpeg_and_png_reach_ffmpeg(self):
-        png = b"\x89PNG\r\n\x1a\n rest"
-        self.assertEqual(self.post(png)[0], 200)
-        cases = {
-            b"#EXTM3U\n#EXT-X-VERSION:3\nfile:///etc/passwd\n": "Only JPEG and PNG",
-            b"\x00\x00\x00\x18ftypheic\x00\x00": "HEIC photos are not supported",
-        }
-        for body, message in cases.items():
-            with self.subTest(message=message):
+    def test_only_supported_photo_formats_reach_ffmpeg(self):
+        self.assertEqual(self.post(b"\x89PNG\r\n\x1a\n rest")[0], 200)
+        self.assertEqual(self.post(ftyp(b"heic", b"mif1"))[0], 200)
+        for body in (b"#EXTM3U\n", ftyp(b"isom", b"mp42"), ftyp(b"heic")[:-1]):
+            with self.subTest(body=body):
                 status, result = self.post(body)
                 self.assertEqual(status, 400)
-                self.assertIn(message, result["message"])
-        self.assertEqual(len(self.seen), 1)
+                self.assertIn("Only JPEG, PNG, and HEIC/HEIF", result["message"])
+        self.assertEqual(len(self.seen), 2)
 
     def test_other_websites_cannot_upload(self):
         port = self.server.server_address[1]

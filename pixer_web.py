@@ -51,7 +51,7 @@ PAGE = """<!doctype html>
 </head>
 <body>
 <h1>Send to Pixer</h1>
-<label class="pick">Choose a photo (JPEG or PNG)<input id="photo" type="file" accept="image/*"></label>
+<label class="pick">Choose a photo (JPEG, PNG, or HEIC/HEIF)<input id="photo" type="file" accept="image/*,.heic,.heif"></label>
 <img id="preview" alt="">
 <fieldset>
   <label><input type="radio" name="fit" value="cover" checked> Fill the frame</label>
@@ -96,12 +96,10 @@ send.addEventListener("click", async () => {
 
 
 def image_problem(data: bytes) -> Optional[str]:
-    """Accept only JPEG and PNG, so ffmpeg never probes playlists or other formats."""
-    if data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n"):
+    """Limit uploads to JPEG, PNG, and supported HEIF brands."""
+    if data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) or pixer.is_heif(data):
         return None
-    if data[4:8] == b"ftyp":
-        return "HEIC photos are not supported yet. Send a JPEG or PNG instead."
-    return "Only JPEG and PNG photos are supported."
+    return "Only JPEG, PNG, and HEIC/HEIF photos are supported."
 
 
 def same_site(headers) -> bool:
