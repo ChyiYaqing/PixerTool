@@ -15,8 +15,10 @@ import argparse
 import datetime as dt
 import html
 import json
+import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -34,6 +36,9 @@ WEEKDAYS = "一二三四五六日"
 ICS_UNESCAPE = re.compile(r"\\([\\,;nN])")
 ICS_DATETIME = re.compile(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$")
 ICS_DATE = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
+ICS_DURATION = re.compile(
+    r"^\+?P(?:(?P<weeks>\d+)W|(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?)$"
+)
 
 PICK_SCHEMA = {
     "type": "object",
@@ -168,6 +173,20 @@ def _parse_ics_datetime(value: str, params: str, tz: dt.tzinfo | None) -> dt.dat
         return None
 
 
+def _parse_ics_duration(value: str) -> dt.timedelta | None:
+    match = ICS_DURATION.match(value.strip().upper())
+    if not match or not any(match.groupdict().values()):
+        return None
+    delta = dt.timedelta(
+        weeks=int(match.group("weeks") or 0),
+        days=int(match.group("days") or 0),
+        hours=int(match.group("hours") or 0),
+        minutes=int(match.group("minutes") or 0),
+        seconds=int(match.group("seconds") or 0),
+    )
+    return delta if delta > dt.timedelta(0) else None
+
+
 def _event_from_props(props: dict[str, tuple[str, str]], day: dt.date, tz: dt.tzinfo | None) -> Event | None:
     if props.get("STATUS", ("", ""))[1].strip().upper() == "CANCELLED":
         return None
@@ -187,6 +206,11 @@ def _event_from_props(props: dict[str, tuple[str, str]], day: dt.date, tz: dt.tz
         if start_date is None:
             return None
         end_date = _parse_ics_date(props["DTEND"][1].strip()[:8]) if "DTEND" in props else None
+        if end_date is None and "DURATION" in props:
+            dur = _parse_ics_duration(props["DURATION"][1])
+            if dur is not None:
+                days = max(1, (int(dur.total_seconds()) + 86399) // 86400)
+                end_date = start_date + dt.timedelta(days=days)
         if end_date is not None and end_date > start_date:
             occurs = start_date <= day < end_date
         else:
@@ -199,9 +223,15 @@ def _event_from_props(props: dict[str, tuple[str, str]], day: dt.date, tz: dt.tz
     if start_dt.date() == day:
         hhmm = f"{start_dt:%H:%M}"
         return Event(time=hhmm, title=summary, sort_key=(1, hhmm))
-    if start_dt.date() < day and "DTEND" in props:
-        end_params, end_val = props["DTEND"]
-        end_dt = _parse_ics_datetime(end_val, end_params, tz)
+    if start_dt.date() < day:
+        end_dt: dt.datetime | None = None
+        if "DTEND" in props:
+            end_params, end_val = props["DTEND"]
+            end_dt = _parse_ics_datetime(end_val, end_params, tz)
+        elif "DURATION" in props:
+            dur = _parse_ics_duration(props["DURATION"][1])
+            if dur is not None:
+                end_dt = _to_target_tz(start_dt.astimezone(dt.timezone.utc) + dur, tz)
         if end_dt is not None and (end_dt.date() > day or (end_dt.date() == day and end_dt.time() > dt.time(0, 0))):
             label = f"至{end_dt:%H:%M}" if end_dt.date() == day else "全天"
             return Event(time=label, title=summary, sort_key=(0, label))
@@ -410,8 +440,12 @@ def brief_prompt(data: BriefInput) -> str:
             lines.append(f"- {event.time} {event.title}")
     if data.actions:
         lines.append("\n待处理：")
-        for action in data.actions[:MAX_ACTIONS_NO_CALENDAR]:
+        mm_count = sum(1 for a in data.actions if a.source == "Mattermost")
+        non_mm = [a for a in data.actions if a.source != "Mattermost"]
+        for action in non_mm[:MAX_ACTIONS_NO_CALENDAR]:
             lines.append(f"- [{action.source}] {action.who}：{action.summary}")
+        if mm_count:
+            lines.append(f"- [Mattermost] {mm_count} 条未读消息（正文保留在本地）")
     if data.signals:
         lines.append("\n昨晚动态：")
         for idx, signal in enumerate(data.signals, 1):
@@ -666,6 +700,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _render_private(page: str, output: Path, chrome: str) -> None:
+    """Render the brief into a 0600 temp file and atomically replace output."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=output.parent, prefix=output.name + ".", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        render(page, tmp, chrome)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, output)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -693,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         llm, model = llm_config(args, default_llm=None)
         brief = distill(data, llm, model)
-        render(card_page(data, brief, now, model), args.output, args.chrome)
+        _render_private(card_page(data, brief, now, model), args.output, args.chrome)
         mode = model if brief.used_llm else "local"
         print(
             f"{args.output}: {len(data.events)} events, {len(data.actions)} actions, "

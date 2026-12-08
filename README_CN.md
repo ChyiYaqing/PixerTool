@@ -326,11 +326,11 @@ card=$(python3 misc/inbox_board.py take ~/inbox || python3 misc/github_trending.
 
 ```bash
 python3 misc/morning_brief.py --ics ~/cal.ics --inbox ~/inbox --hn ~/hn \
-  --trending ~/trending --llm http://10.1.7.106:8080 -o /tmp/morning.png &&
-  python3 pixer_upload.py /tmp/morning.png --dither none --host 10.1.7.102 --min-battery 20
+  --trending ~/trending --llm http://10.1.7.106:8080 -o ~/inbox/morning.png &&
+  python3 pixer_upload.py ~/inbox/morning.png --dither none --host 10.1.7.102 --min-battery 20
 ```
 
-传入 `--llm` 时，脚本会把今日日程标题、待处理条目的发件人与摘要以及昨晚的 HN/GitHub 动态发给指定模型服务，用来提炼一句今日重点并精选最多 5 条动态。不传 `--llm` 时不会发送任何网络请求，直接基于本地文件排版；如果传入 `--llm` 后请求失败或超时，则会回退到本地排版。`--hn` 与 `--trending` 会跳过超过两天的旧 `cards.json`，`--ics` 解析单次事件（不展开 `RRULE` 重复规则）。如果所有已配置来源都为空，脚本以状态码 1 退出，方便定时任务回退到其他卡片。
+传入 `--llm` 时，脚本会把今日日程标题、Gmail 与 GitHub 待处理的发件人与摘要以及昨晚的 HN/GitHub 动态发给指定模型服务，用来提炼一句今日重点并精选最多 5 条动态；Mattermost 原文片段保留在本地，仅发送未读条数。输出的 PNG 会以 `0600` 权限原子写入。不传 `--llm` 时不会发送任何网络请求，直接基于本地文件排版；如果传入 `--llm` 后请求失败或超时，则会回退到本地排版。`--hn` 与 `--trending` 会跳过超过两天的旧 `cards.json`，`--ics` 解析单次事件（不展开 `RRULE` 重复规则）。如果所有已配置来源都为空，脚本以状态码 1 退出，方便定时任务回退到其他卡片。
 
 ### 接入现有 Wi-Fi 网络
 

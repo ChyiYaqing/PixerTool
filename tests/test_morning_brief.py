@@ -169,6 +169,30 @@ class LoadIcsTests(unittest.TestCase):
         dst_events = mb.load_ics(self.write_ics(dst_ics), dt.date(2026, 3, 8), ny)
         self.assertEqual(dst_events, (mb.Event(time="10:00", title="Post-DST sync", sort_key=(1, "10:00")),))
 
+    def test_duration_supports_overnight_and_multiday_events(self):
+        ics = (
+            "BEGIN:VCALENDAR\n"
+            "BEGIN:VEVENT\n"
+            "DTSTART:20261207T230000\n"
+            "DURATION:PT10H\n"
+            "SUMMARY:Overnight deploy\n"
+            "END:VEVENT\n"
+            "BEGIN:VEVENT\n"
+            "DTSTART;VALUE=DATE:20261207\n"
+            "DURATION:P2D\n"
+            "SUMMARY:Two-day workshop\n"
+            "END:VEVENT\n"
+            "END:VCALENDAR\n"
+        )
+        events = mb.load_ics(self.write_ics(ics), DAY, CST)
+        self.assertEqual(
+            events,
+            (
+                mb.Event(time="全天", title="Two-day workshop", sort_key=(0, "")),
+                mb.Event(time="至09:00", title="Overnight deploy", sort_key=(0, "至09:00")),
+            ),
+        )
+
 
 class LoadInboxTests(unittest.TestCase):
     def test_loads_from_dir_or_file_newest_first_and_tolerates_missing(self):
@@ -439,21 +463,41 @@ class MainCliTests(unittest.TestCase):
             out = root / "brief.png"
             stdout = io.StringIO()
             with mock.patch.object(mb, "chat") as chat_mock, \
-                    mock.patch.object(mb, "render") as render_mock, \
+                    mock.patch.object(mb, "render", side_effect=lambda p, o, c: o.write_bytes(b"png")) as render_mock, \
                     mock.patch("sys.stdout", stdout):
                 code = mb.main(["--hn", str(hn_dir), "-o", str(out)])
             self.assertEqual(code, 0)
             chat_mock.assert_not_called()
-            page, output_path, _ = render_mock.call_args.args
-            self.assertEqual(output_path, out)
+            page, _, _ = render_mock.call_args.args
+            self.assertEqual(out.read_bytes(), b"png")
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
             self.assertIn("本地直接汇总", page)
             self.assertIn("测试", page)
             self.assertIn("1 picks (local)", stdout.getvalue())
+
+    def test_brief_prompt_keeps_mattermost_text_local(self):
+        data = mb.BriefInput(
+            day=DAY,
+            events=(),
+            actions=(
+                mb.ActionItem("Gmail", "Alice", "发布时间确认", "2026-12-08T06:00:00+08:00"),
+                mb.ActionItem("Mattermost", "Bob · secret-channel", "机密讨论内容", "2026-12-08T07:00:00+08:00"),
+            ),
+            signals=(),
+            has_calendar=False,
+            has_inbox=True,
+        )
+        prompt = mb.brief_prompt(data)
+        self.assertIn("发布时间确认", prompt)
+        self.assertNotIn("机密讨论内容", prompt)
+        self.assertNotIn("secret-channel", prompt)
+        self.assertIn("1 条未读消息", prompt)
 
     def test_llm_and_ollama_flags_forward_server_and_model(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             cards = root / "cards.json"
+            out = root / "brief.png"
             cards.write_text(
                 json.dumps({"day": dt.date.today().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
                 encoding="utf-8",
@@ -462,17 +506,18 @@ class MainCliTests(unittest.TestCase):
 
             with mock.patch.object(mb, "chat", return_value=reply) as chat_mock, \
                     mock.patch.object(mb, "render"), mock.patch("sys.stdout", io.StringIO()):
-                self.assertEqual(mb.main(["--trending", str(cards), "--llm", "http://mini:8080"]), 0)
+                self.assertEqual(mb.main(["--trending", str(cards), "-o", str(out), "--llm", "http://mini:8080"]), 0)
             self.assertEqual(chat_mock.call_args.args[:2], ("http://mini:8080", "qwen4-35b-a3b"))
 
             with mock.patch.object(mb, "chat", return_value=reply) as chat_mock, \
                     mock.patch.object(mb, "render"), mock.patch("sys.stdout", io.StringIO()):
-                self.assertEqual(mb.main(["--trending", str(cards), "--ollama", "http://mini:11434"]), 0)
+                self.assertEqual(mb.main(["--trending", str(cards), "-o", str(out), "--ollama", "http://mini:11434"]), 0)
             self.assertEqual(chat_mock.call_args.args[:2], ("http://mini:11434", "gemma4:12b"))
 
     def test_render_error_exits_1(self):
         with tempfile.TemporaryDirectory() as folder:
             cards = Path(folder) / "cards.json"
+            out = Path(folder) / "brief.png"
             cards.write_text(
                 json.dumps({"day": dt.date.today().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
                 encoding="utf-8",
@@ -480,7 +525,8 @@ class MainCliTests(unittest.TestCase):
             stderr = io.StringIO()
             with mock.patch.object(mb, "render", side_effect=RuntimeError("Chrome missing")), \
                     mock.patch("sys.stderr", stderr):
-                code = mb.main(["--trending", str(cards)])
+                code = mb.main(["--trending", str(cards), "-o", str(out)])
+            self.assertEqual(list(Path(folder).glob("brief.png*")), [])
         self.assertEqual(code, 1)
         self.assertIn("Chrome missing", stderr.getvalue())
 

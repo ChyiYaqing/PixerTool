@@ -532,13 +532,15 @@ sources:
 
 ```bash
 python3 misc/morning_brief.py --ics ~/cal.ics --inbox ~/inbox --hn ~/hn \
-  --trending ~/trending --llm http://10.1.7.106:8080 -o /tmp/morning.png &&
-  python3 pixer_upload.py /tmp/morning.png --dither none --host 10.1.7.102 --min-battery 20
+  --trending ~/trending --llm http://10.1.7.106:8080 -o ~/inbox/morning.png &&
+  python3 pixer_upload.py ~/inbox/morning.png --dither none --host 10.1.7.102 --min-battery 20
 ```
 
-Passing `--llm` sends today's schedule titles, inbox senders and summaries, and
-the Hacker News and GitHub Trending items to that server to write one focus
-sentence and select up to five items. Omit `--llm` to keep all data local and
+Passing `--llm` sends today's schedule titles, Gmail and GitHub inbox senders
+and summaries, and the Hacker News and GitHub Trending items to that server to
+write one focus sentence and select up to five items; Mattermost message
+snippets stay local and only their unread count is sent. The PNG is written
+atomically with `0600` permissions. Omit `--llm` to keep all data local and
 render directly from the files; if `--llm` is passed and the request fails or
 times out, the script falls back to the same local layout. `--hn` and
 `--trending` ignore `cards.json` files older than two days, and `--ics` reads
