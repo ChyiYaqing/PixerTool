@@ -1,10 +1,12 @@
 import http.client
 import io
 import json
+import re
 import shutil
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -38,7 +40,7 @@ def setUpModule():
 
 class ImageFormatTests(unittest.TestCase):
     def test_still_brands_are_valid_in_the_major_or_compatible_fields(self):
-        for brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
+        for brand in (b"heic", b"heix", b"mif1"):
             with self.subTest(brand=brand):
                 self.assertIsNone(pixer_web.image_problem(ftyp(brand)))
                 self.assertIsNone(pixer_web.image_problem(ftyp(b"MiHE", brand)))
@@ -48,7 +50,10 @@ class ImageFormatTests(unittest.TestCase):
     def test_incomplete_boxes_and_nonimage_formats_are_rejected(self):
         for body in (
             ftyp(b"isom", b"mp42"), ftyp(b"mp42"), ftyp(b"qt  "),
-            ftyp(b"isom", b"heic"), ftyp(b"junk") + b"heic",
+            ftyp(b"isom", b"heic"), ftyp(b"avif", b"mif1"), ftyp(b"avis", b"mif1"),
+            ftyp(b"mif1", b"avif"), ftyp(b"mif1", b"avis"),
+            ftyp(b"msf1"), ftyp(b"hevc"), ftyp(b"hevx"),
+            ftyp(b"junk") + b"heic",
             ftyp(b"junk").replace(bytes(4), b"heic"), ftyp(b"heic", b"mif1")[:-1],
             ftyp(b"heic").replace(b"\x00\x00\x00\x10", b"\x00\x00\x00\x11") + b"x",
             b"\x00\x00\x00\x00ftypheic" + bytes(4),
@@ -60,6 +65,12 @@ class ImageFormatTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
     def test_real_heic_reaches_the_frame_with_portrait_dimensions(self):
+        version = subprocess.run(
+            ["ffprobe", "-version"], capture_output=True, text=True, check=False
+        ).stdout
+        match = re.search(r"ffprobe version n?(\d+)\.(\d+)", version)
+        if match and (int(match.group(1)), int(match.group(2))) < (7, 1):
+            self.skipTest(f"needs ffmpeg 7.1+ for HEIF Tile Grid (found {match.group(1)}.{match.group(2)})")
         fixture = Path(__file__).parent / "fixtures" / "grid-rotated.heic"
         body = fixture.read_bytes()
         handler = pixer_web.UploadHandler.__new__(pixer_web.UploadHandler)

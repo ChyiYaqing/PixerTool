@@ -1,7 +1,9 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -315,8 +317,22 @@ class ImageSizeTests(unittest.TestCase):
                 stdout = f"width=4032\nheight=3024\nrotation={rotation}\n"
                 self.assertEqual(self.probe(stdout), (3024, 4032))
 
+    def probe_heif(self, payload, returncode=0, stderr=""):
+        fixture = Path(__file__).parent / "fixtures" / "grid-rotated.heic"
+        stdout = payload if isinstance(payload, str) else json.dumps(payload)
+        result = unittest.mock.Mock(stdout=stdout, stderr=stderr, returncode=returncode)
+        with unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffprobe"), \
+                unittest.mock.patch.object(pixer_upload, "run_tool", return_value=result):
+            return pixer_upload.probe_image_size(fixture)
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
     def test_real_heif_primary_image_and_rotated_grid(self):
+        version = subprocess.run(
+            ["ffprobe", "-version"], capture_output=True, text=True, check=False
+        ).stdout
+        match = re.search(r"ffprobe version n?(\d+)\.(\d+)", version)
+        if match and (int(match.group(1)), int(match.group(2))) < (7, 1):
+            self.skipTest(f"needs ffmpeg 7.1+ for HEIF Tile Grid (found {match.group(1)}.{match.group(2)})")
         fixtures = Path(__file__).parent / "fixtures"
         for name, size, expected_bands in (
             ("plain.heic", (96, 64), (0, 255)),
@@ -327,7 +343,6 @@ class ImageSizeTests(unittest.TestCase):
                 try:
                     self.assertEqual(pixer_upload.probe_image_size(path), size)
                 except pixer_upload.PixerError as exc:
-                    # Older ffprobe releases have no stream group metadata.
                     if "No match for section 'stream_group" in str(exc):
                         self.skipTest(str(exc))
                     raise
@@ -340,12 +355,63 @@ class ImageSizeTests(unittest.TestCase):
                 self.assertEqual([255 if value > 128 else 0 for value in values], list(expected_bands))
 
     def test_heif_reports_when_ffprobe_lacks_grid_support(self):
-        fixture = Path(__file__).parent / "fixtures" / "grid-rotated.heic"
-        result = unittest.mock.Mock(returncode=1, stderr="No match for section 'stream_group'")
-        with unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffprobe"), \
-                unittest.mock.patch.object(pixer_upload, "run_tool", return_value=result):
-            with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg with HEIF grid and HEVC support"):
-                pixer_upload.probe_image_size(fixture)
+        with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg 7.1\\+ with HEIF grid and HEVC support"):
+            self.probe_heif("", returncode=1, stderr="No match for section 'stream_group'")
+
+    def test_heif_grid_rejects_oversized_coded_canvas_and_excess_tiles(self):
+        def grid(width, height, coded_width, coded_height, nb_tiles, group_type="Tile Grid"):
+            return {
+                "stream_groups": [{
+                    "index": 0,
+                    "type": group_type,
+                    "disposition": {"default": 1},
+                    "components": [{
+                        "nb_tiles": nb_tiles,
+                        "width": width,
+                        "height": height,
+                        "coded_width": coded_width,
+                        "coded_height": coded_height,
+                    }],
+                }]
+            }
+
+        with self.assertRaisesRegex(pixer_upload.PixerError, "pixel limit"):
+            self.probe_heif(grid(1000, 1000, 20_000, 20_000, 4))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "limit is 512"):
+            self.probe_heif(grid(1000, 1000, 1000, 1000, pixer_upload.MAX_HEIF_TILES + 1))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "limit is 512"):
+            self.probe_heif(grid(1000, 1000, 1000, 1000, 0))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg 7.1\\+"):
+            self.probe_heif(grid(1000, 1000, -100, -100, 4))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg 7.1\\+"):
+            self.probe_heif(grid(1000, 1000, 1000, 1000, 4, group_type="Still Image"))
+
+    def test_heif_rotation_and_malformed_metadata(self):
+        def still(rotation):
+            return {
+                "streams": [{
+                    "index": 0,
+                    "codec_type": "video",
+                    "width": 400,
+                    "height": 200,
+                    "nb_frames": "1",
+                    "disposition": {"default": 1},
+                    "side_data_list": [{"rotation": rotation}],
+                }]
+            }
+
+        for rotation, expected in ((-90, (200, 400)), (270, (200, 400)), (45, (400, 200)), (180, (400, 200))):
+            with self.subTest(rotation=rotation):
+                self.assertEqual(self.probe_heif(still(rotation)), expected)
+        for bad in (
+            still("nan"),
+            still("inf"),
+            {"stream_groups": [{"index": 0, "type": "Tile Grid", "disposition": {"default": 1}}]},
+            {"streams": [{"index": 0, "codec_type": "video", "disposition": {"default": 1}, "nb_frames": "1"}]},
+            "{not json",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(pixer_upload.PixerError):
+                self.probe_heif(bad)
 
     def test_tilted_display_matrix_keeps_its_size(self):
         self.assertEqual(self.probe("width=400\nheight=200\nrotation=45\n"), (400, 200))

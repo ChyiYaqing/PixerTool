@@ -70,8 +70,10 @@ FITS = ("cover", "contain")
 ORIENTATIONS = ("auto", "landscape", "portrait")
 # Refuses decompression bombs while allowing 48-megapixel phone photos.
 MAX_PIXELS = 100_000_000
-HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
+HEIF_BRANDS = (b"heic", b"heix", b"mif1")
+AVIF_BRANDS = (b"avif", b"avis")
 MAX_FTYP_SIZE = 4096
+MAX_HEIF_TILES = 512
 HEIF_INPUT = ("-f", "mov", "-enable_drefs", "0")
 FFMPEG_TIMEOUT = 60.0
 # Not tempfile.gettempdir(): TMPDIR differs between a macOS shell and cron, and
@@ -144,7 +146,7 @@ def _ffmpeg_input(image_path: Path) -> str:
 
 
 def is_heif(data: bytes) -> bool:
-    """Recognize HEIF brands within a complete leading ISO BMFF ftyp box."""
+    """Recognize still HEIF/HEIC brands within a complete leading ISO BMFF ftyp box."""
     if data[4:8] != b"ftyp":
         return False
     size = int.from_bytes(data[:4], "big")
@@ -155,11 +157,12 @@ def is_heif(data: bytes) -> bool:
     if not header + 8 <= size <= min(len(data), MAX_FTYP_SIZE) or (size - header) % 4:
         return False
     major = data[header:header + 4]
-    if major in (b"isom", b"mp42", b"qt  "):
+    if major in (b"isom", b"mp42", b"qt  ", *AVIF_BRANDS):
         return False
-    return major in HEIF_BRANDS or any(
-        data[offset:offset + 4] in HEIF_BRANDS for offset in range(header + 8, size, 4)
-    )
+    brands = {major, *(data[offset:offset + 4] for offset in range(header + 8, size, 4))}
+    if brands.intersection(AVIF_BRANDS) and not brands.intersection((b"heic", b"heix")):
+        return False
+    return bool(brands.intersection(HEIF_BRANDS))
 
 
 def _is_heif_file(image_path: Path) -> bool:
@@ -180,7 +183,7 @@ def _probe_heif(ffprobe: str, image_path: Path) -> tuple[str, int, int]:
         "stream_group_disposition=default:stream_group_side_data=rotation",
         "-of", "json", "-i", _ffmpeg_input(image_path),
     ], text=True)
-    error = "could not read HEIC/HEIF image; install ffmpeg with HEIF grid and HEVC support"
+    error = "could not read HEIC/HEIF image; install ffmpeg 7.1+ with HEIF grid and HEVC support"
     if result.returncode:
         detail = result.stderr.strip()
         raise PixerError(f"{error}: {detail}" if detail else error)
@@ -193,7 +196,15 @@ def _probe_heif(ffprobe: str, image_path: Path) -> tuple[str, int, int]:
                 raise ValueError("unsupported HEIF stream group")
             selector = f"g:{int(primary['index'])}"
             dimensions = primary["components"][0]
-            coded = int(dimensions["coded_width"]) * int(dimensions["coded_height"])
+            nb_tiles = int(dimensions["nb_tiles"])
+            if nb_tiles <= 0 or nb_tiles > MAX_HEIF_TILES:
+                raise PixerError(
+                    f"HEIC/HEIF tile grid has {nb_tiles} tiles; limit is {MAX_HEIF_TILES}"
+                )
+            coded_width, coded_height = int(dimensions["coded_width"]), int(dimensions["coded_height"])
+            if coded_width <= 0 or coded_height <= 0:
+                raise ValueError("invalid HEIF coded dimensions")
+            coded = coded_width * coded_height
         else:
             primary = next(s for s in metadata["streams"] if s["codec_type"] == "video"
                            and s.get("disposition", {}).get("default")
@@ -202,7 +213,9 @@ def _probe_heif(ffprobe: str, image_path: Path) -> tuple[str, int, int]:
             dimensions, coded = primary, 0
         width, height = int(dimensions["width"]), int(dimensions["height"])
         rotation = next((float(side["rotation"]) for side in primary.get("side_data_list", ())
-                         if "rotation" in side), 0)
+                         if "rotation" in side), 0.0)
+        if not math.isfinite(rotation):
+            raise ValueError("non-finite HEIF rotation")
     except (KeyError, IndexError, TypeError, ValueError, StopIteration) as exc:
         raise PixerError(error) from exc
     if width <= 0 or height <= 0 or max(width * height, coded) > MAX_PIXELS:

@@ -89,7 +89,7 @@ The diagram's source is `misc/images/architecture.drawio`. Edit it in
 ## Requirements
 
 - Python 3.9 or newer (no packages to install)
-- `ffmpeg` and `ffprobe` on `PATH` — `brew install ffmpeg`
+- `ffmpeg` and `ffprobe` on `PATH` — `brew install ffmpeg` (`ffmpeg` 7.1 or newer with HEVC support for HEIC/HEIF photos)
 - A connection to the Pixer hotspot (for example, `Pixer 0939`) or a network that can reach the configured frame
 
 ## Usage
@@ -343,7 +343,8 @@ Press Ctrl-C to stop.
 
 Without `--host` it finds the frame with the same scan as `--discover`, and
 stops if it finds none or more than one. `--web-port` changes the page's port
-(default 8000). The page accepts JPEG and PNG photos up to 50 MB, picks
+(default 8000). The page accepts JPEG, PNG, and HEIC/HEIF photos up to 50 MB
+(HEIC/HEIF requires `ffmpeg` 7.1+ with HEVC support), picks
 portrait or landscape from the photo (honoring the phone's rotation flag),
 offers the `cover` and `contain` fits, and sends one photo at a time.
 `--min-battery PERCENT` reads the frame's battery before each photo and

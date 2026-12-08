@@ -63,7 +63,7 @@ python3 pixer_upload.py photo.jpg
 ## 环境要求
 
 - Python 3.9 及以上版本（无需安装第三方包）
-- `PATH` 中可用的 `ffmpeg` 和 `ffprobe` —— macOS 可执行 `brew install ffmpeg`
+- `PATH` 中可用的 `ffmpeg` 和 `ffprobe` —— macOS 可执行 `brew install ffmpeg`（解码 HEIC/HEIF 照片需要带 HEVC 支持的 `ffmpeg` 7.1 及以上版本）
 - 已连接至 Pixer 自带热点（例如 `Pixer 0939`），或处于可访问已配网相框的局域网内
 
 ## 使用方式
@@ -232,7 +232,7 @@ On a phone on the same network, open http://10.1.7.49:8000
 Press Ctrl-C to stop.
 ```
 
-不传 `--host` 时，它会用与 `--discover` 相同的扫描方式自动查找相框；若找不到或找到多台则会退出。`--web-port` 可修改网页端口（默认 8000）。网页支持最大 50 MB 的 JPEG 和 PNG 照片，会根据照片比例自动选择横屏或竖屏（遵守手机照片的 EXIF 旋转标记），支持 `cover` 和 `contain` 两种适配模式，且一次仅发送一张照片。`--min-battery PERCENT` 会在每次传图前检查电量，低于阈值则拒绝上传，行为与命令行一致。
+不传 `--host` 时，它会用与 `--discover` 相同的扫描方式自动查找相框；若找不到或找到多台则会退出。`--web-port` 可修改网页端口（默认 8000）。网页支持最大 50 MB 的 JPEG、PNG 和 HEIC/HEIF 照片（HEIC/HEIF 需 `ffmpeg` 7.1+ 及 HEVC 支持），会根据照片比例自动选择横屏或竖屏（遵守手机照片的 EXIF 旋转标记），支持 `cover` 和 `contain` 两种适配模式，且一次仅发送一张照片。`--min-battery PERCENT` 会在每次传图前检查电量，低于阈值则拒绝上传，行为与命令行一致。
 
 只要是同一用户、使用相同的 `--host` 和 `--port`，网页端与 `pixer_upload.py` 会共用 `/tmp` 下的锁文件，不会并发冲突：有上传正在进行时，网页会提示手机稍后再试，而 `pixer_upload.py` 最多等待 5 分钟。
 
