@@ -198,17 +198,18 @@ def next_card(directory: Path) -> Path:
     return cards[index]
 
 
-def add_llm_args(parser: argparse.ArgumentParser) -> None:
+def add_llm_args(parser: argparse.ArgumentParser, default_llm: str | None = LLM) -> None:
     server = parser.add_mutually_exclusive_group()
-    server.add_argument("--llm", help=f"OpenAI-compatible LLM server (default: {LLM})")
+    default_help = f"default: {default_llm}" if default_llm is not None else "off by default"
+    server.add_argument("--llm", help=f"OpenAI-compatible LLM server ({default_help})")
     server.add_argument("--ollama", help=f"deprecated alias for --llm (model defaults to {OLLAMA_MODEL})")
     parser.add_argument("--model", help=f"model name (default: {MODEL})")
 
 
-def llm_config(args: argparse.Namespace) -> tuple[str, str]:
+def llm_config(args: argparse.Namespace, default_llm: str | None = LLM) -> tuple[str | None, str]:
     if args.ollama is not None:
         return args.ollama, OLLAMA_MODEL if args.model is None else args.model
-    return (LLM if args.llm is None else args.llm), (MODEL if args.model is None else args.model)
+    return (default_llm if args.llm is None else args.llm), (MODEL if args.model is None else args.model)
 
 
 def build_parser() -> argparse.ArgumentParser:

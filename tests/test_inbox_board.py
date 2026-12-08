@@ -636,8 +636,12 @@ class TakeAndMainTests(unittest.TestCase):
 
     def test_accepts_legacy_ollama_flag_with_its_default_model(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(ib, "poll", return_value=[]) as poll:
+            self.assertEqual(ib.main(["poll", folder]), 0)
+            self.assertEqual(poll.call_args.args[2:4], (None, "qwen4-35b-a3b"))
+            self.assertEqual(ib.main(["poll", folder, "--llm", "http://mini:8080"]), 0)
+            self.assertEqual(poll.call_args.args[2:4], ("http://mini:8080", "qwen4-35b-a3b"))
             self.assertEqual(ib.main(["poll", folder, "--ollama", "http://mini:11434"]), 0)
-        self.assertEqual(poll.call_args.args[2:4], ("http://mini:11434", "gemma4:12b"))
+            self.assertEqual(poll.call_args.args[2:4], ("http://mini:11434", "gemma4:12b"))
 
 
 if __name__ == "__main__":

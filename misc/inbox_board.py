@@ -287,7 +287,7 @@ def read_state(directory: Path) -> dict:
     return json.loads(path.read_text()) if path.is_file() else {"seen": [], "pending": []}
 
 
-def poll(directory: Path, config: Path, llm: str, model: str, chrome: str) -> list[dict]:
+def poll(directory: Path, config: Path, llm: str | None, model: str, chrome: str) -> list[dict]:
     """Fetch every source; add what is new to the pending card and drop what is no longer unread."""
     items, unread, failures = [], {}, 0
     gmail, token, mm = secret(config / "gmail"), secret(config / "github-token"), secret(config / "mattermost")
@@ -383,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=CONFIG,
                         help=f"folder with 'gmail' (address and app password), 'github-token' and 'mattermost' "
                              f"(server URL and personal access token) (default: {CONFIG})")
-    add_llm_args(parser)
+    add_llm_args(parser, default_llm=None)
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -415,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "done":
                 done(args.directory, args.card)
                 return 0
-            llm, model = llm_config(args)
+            llm, model = llm_config(args, default_llm=None)
             new = poll(args.directory, args.config, llm, model, args.chrome)
             if new:
                 counts = {s: sum(i["source"] == s for i in new) for s in ("Gmail", "GitHub", "Mattermost")}
