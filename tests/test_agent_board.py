@@ -397,6 +397,51 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(s.state, "thinking")
         self.assertFalse(s.needs_input)
 
+    def test_large_transcript_header_timestamp_does_not_drop_active_session(self) -> None:
+        path = self._transcript("conv-old-header")
+        old_iso = (datetime.now().astimezone() - timedelta(hours=3)).isoformat()
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "长会话", "created_at": old_iso},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "run_command", "args": {"Cwd": CWD}}],
+                "created_at": old_iso,
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "x" * 600, "created_at": old_iso},
+            {"step_index": 3, "type": "GENERIC", "status": "RUNNING"},
+        )
+        original_tail = ab.TAIL
+        ab.TAIL = 200
+        self.addCleanup(setattr, ab, "TAIL", original_tail)
+        sessions = ab.poll_antigravity(self.brain, {}, datetime.now())
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0].title, "长会话")
+
+    def test_parallel_antigravity_tool_completion_does_not_clear_pending_ask(self) -> None:
+        path = self._transcript("conv-parallel-ask")
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "并行提问", "created_at": iso(0)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "ask_question", "args": {"questions": [{"question": "要继续吗？"}]}},
+                    {"name": "read_file", "args": {"Path": f"{CWD}/README.md"}},
+                ],
+                "created_at": iso(1),
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": iso(1, 5)},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        self.assertEqual(s.state, "waiting")
+        self.assertTrue(s.needs_input)
+        self.assertEqual(s.tool, "ask_question")
+
 
 class CodexAdapterTests(unittest.TestCase):
     def setUp(self) -> None:

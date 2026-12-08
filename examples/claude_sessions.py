@@ -25,6 +25,7 @@ TAIL = 2 << 20  # bytes read from the end of a transcript seen for the first tim
 LABELS = {"thinking": "思考中", "running": "运行 {tool}", "waiting": "等你回复"}
 ASKS = {"AskUserQuestion", "ExitPlanMode"}  # tools that wait for your answer
 MARKS = {"prompt": "＞", "tool": "→", "text": "·"}  # glyphs both Hiragino Sans GB and Noto Sans CJK have
+_FRAC_RE = re.compile(r"\.(\d+)")
 
 # Layout: the header, the other sessions, then the followed session's page with a row left for its state.
 MARGIN, LIST_TOP, LIST_ROW, OTHERS = 72, 152, 60, 4
@@ -73,6 +74,15 @@ def _first_short(given: dict, cwd: str) -> str:
     return next((value for value in given.values() if isinstance(value, str) and len(value) <= 120), "")
 
 
+def _ask_question(given: dict, _cwd: str) -> str:
+    questions = given.get("questions")
+    if isinstance(questions, list):
+        for item in questions:
+            if isinstance(item, dict) and isinstance(item.get("question"), str):
+                return item["question"]
+    return ""
+
+
 SUMMARIES = {  # tool name -> what its input says about the call
     "Bash": lambda given, cwd: given.get("description") or str(given.get("command", "")).strip().split("\n")[0],
     "Read": _file("file_path"),
@@ -85,12 +95,28 @@ SUMMARIES = {  # tool name -> what its input says about the call
     "WebFetch": _field("url"),
     "WebSearch": _field("query"),
     "Skill": _field("skill"),
-    "AskUserQuestion": lambda given, cwd: (given.get("questions") or [{}])[0].get("question", ""),
+    "AskUserQuestion": _ask_question,
 }
 
 
+def parse_iso(stamp: str) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp into naive local time, tolerating Z and arbitrary fractional digits on 3.9+."""
+    if not isinstance(stamp, str) or not stamp.strip():
+        return None
+    try:
+        norm = _FRAC_RE.sub(lambda m: "." + (m.group(1) + "000000")[:6], stamp.strip())
+        if norm.endswith("Z"):
+            norm = norm[:-1] + "+00:00"
+        return datetime.fromisoformat(norm).astimezone().replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
 def _local(stamp: str) -> datetime:
-    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+    parsed = parse_iso(stamp)
+    if parsed is None:
+        raise ValueError(f"invalid timestamp: {stamp!r}")
+    return parsed
 
 
 def _prompt(text: str) -> str:
@@ -102,24 +128,40 @@ def _prompt(text: str) -> str:
     return _line(f"/{name.group(1)} {args.group(1) if args else ''}") if name else ""
 
 
+def _has_pending_ask(session: Session) -> bool:
+    return any(
+        0 <= idx < len(session.steps) and session.steps[idx].text.split("  ", 1)[0] in ASKS
+        for idx in session.pending.values()
+    )
+
+
 def _user(session: Session, entry: dict) -> None:
     content = entry["message"]["content"]
     blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
-    results = [block for block in blocks if block["type"] == "tool_result"]
+    dict_blocks = [block for block in blocks if isinstance(block, dict)]
+    results = [block for block in dict_blocks if block.get("type") == "tool_result"]
     for block in results:
         step = session.pending.pop(block["tool_use_id"], None)
         if step is not None and block.get("is_error"):
             session.steps[step] = session.steps[step]._replace(failed=True)
-    text = " ".join(block["text"] for block in blocks if block["type"] == "text")
+    text = " ".join(
+        block["text"] for block in dict_blocks if block.get("type") == "text" and isinstance(block.get("text"), str)
+    )
     at = _local(entry["timestamp"])
     if text.startswith("[Request interrupted by user"):  # no turn_duration follows
+        session.pending.clear()
         session.state = "waiting"
     elif results:
-        session.state = "running" if session.pending else "thinking"  # parallel calls still out
+        if _has_pending_ask(session):
+            session.state = "waiting"
+        else:
+            session.state = "running" if session.pending else "thinking"  # parallel calls still out
     elif (entry.get("origin") or {}).get("kind") == "human" and not entry.get("isMeta"):
+        session.pending.clear()
         session.state = "thinking"
-        if _prompt(text):
-            session.steps.append(Step(at, "prompt", _prompt(text)))
+        prompt = _prompt(text)
+        if prompt:
+            session.steps.append(Step(at, "prompt", prompt))
     else:
         return
     session.updated = at
@@ -127,21 +169,26 @@ def _user(session: Session, entry: dict) -> None:
 
 def _assistant(session: Session, entry: dict) -> None:
     at = _local(entry["timestamp"])
-    for block in entry["message"]["content"]:
-        if block["type"] == "tool_use":
+    content = entry["message"]["content"]
+    blocks = content if isinstance(content, list) else []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "tool_use":
             name, short = block["name"], block["name"].split("__")[-1]  # mcp__server__tool -> tool
-            given = block.get("input") or {}
+            given = block.get("input") if isinstance(block.get("input"), dict) else {}
             summary = _line(str(SUMMARIES.get(name, _first_short)(given, entry.get("cwd", ""))))
             session.pending[block["id"]] = len(session.steps)
             session.steps.append(Step(at, "tool", f"{short}  {summary}".rstrip()))
             session.state, session.tool = ("waiting" if name in ASKS else "running"), short
-        elif block["type"] == "text" and block["text"].strip():
+        elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
             session.steps.append(Step(at, "text", _line(block["text"])))
     session.updated = at
 
 
 def _system(session: Session, entry: dict) -> None:
     if entry.get("subtype") == "turn_duration":  # the turn ended
+        session.pending.clear()
         session.state, session.updated = "waiting", _local(entry["timestamp"])
 
 
@@ -189,18 +236,23 @@ def read(session: Session) -> None:
 def poll(projects: Path, known: dict[Path, Session], now: datetime) -> list[Session]:
     """The sessions whose transcript changed lately, each brought up to date. known keeps them between polls."""
     active = []
+    seen_paths: set[Path] = set()
     for path in projects.glob("*/*.jsonl"):  # subagents' transcripts sit a folder deeper
         try:
             stat = path.stat()
             changed = datetime.fromtimestamp(stat.st_mtime)
             if now - changed > ACTIVE:
                 continue
+            seen_paths.add(path)
             if path not in known or stat.st_size < known[path].offset:  # new, or rewritten shorter
                 known[path] = Session(path, changed, _first_line(path, stat.st_size))
             read(known[path])
         except OSError:  # removed since the listing
             continue
         active.append(known[path])
+    for stale in list(known):
+        if stale not in seen_paths:
+            del known[stale]
     return active
 
 

@@ -179,7 +179,25 @@ class ExampleTests(unittest.TestCase):
             self.run_demo("notify.py", "a", "line one\u2028line two", "--notes", str(notes))
             note, count = dashboard.latest(notes)
         self.assertEqual(note["body"], "line one\u2028line two")
-        self.assertEqual(json.loads(json.dumps(note)), note)
+        self.assertEqual(count, 1)
+
+    def test_dashboard_latest_skips_corrupt_jsonl_lines_and_handles_missing_file(self):
+        sys.path.insert(0, str(EXAMPLES))
+        import dashboard
+
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp, "notes.jsonl")
+            self.assertEqual(dashboard.latest(notes), (None, 0))
+            today = __import__("datetime").datetime.now().date().isoformat()
+            notes.write_text(
+                f'{{"time": "{today}T09:00:00", "title": "ok", "body": "fine"}}\n'
+                '{"time": "truncated\n'
+                '{"missing_title": true}\n',
+                encoding="utf-8",
+            )
+            note, count = dashboard.latest(notes)
+        self.assertEqual(note["title"], "ok")
+        self.assertEqual(count, 1)
 
     def test_progress_needs_a_step(self):
         with self.assertRaises(subprocess.CalledProcessError) as caught:
