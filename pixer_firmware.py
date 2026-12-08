@@ -30,6 +30,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 import pixer_upload as pixer
 
@@ -200,17 +201,32 @@ def install(image: bytes, path: str, host: str, port: int, timeout: float = pixe
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         expect(sock, b"#TEST#", pixer.STATUS_GREETING, timeout)
         expect(sock, b"sendFile", "filepath", timeout)
-        sock.sendall(path.encode("ascii"))
+        try:
+            sock.sendall(path.encode("ascii"))
+        except OSError as exc:
+            raise pixer.PixerError(f"failed to send firmware path {path}: {exc}") from exc
         time.sleep(PATH_GAP)
         expect(sock, str(len(image)).encode("ascii"), "Start", timeout)
-        sock.sendall(image)
+        sock.settimeout(WRITE_TIMEOUT)
+        try:
+            sock.sendall(image)
+        except socket.timeout as exc:
+            raise pixer.PixerError(f"timed out sending firmware data to {path}") from exc
+        except OSError as exc:
+            raise pixer.PixerError(f"connection failed while sending firmware data to {path}: {exc}") from exc
         try:
             reply = pixer.read_reply(sock, WRITE_TIMEOUT)
         except socket.timeout as exc:
             raise pixer.PixerError(f"Pixer did not confirm writing {path}") from exc
+        except OSError as exc:
+            raise pixer.PixerError(f"connection failed while confirming {path}: {exc}") from exc
         if pixer.printable(reply) != "OK!":
             raise pixer.PixerError(f"Pixer answered {pixer.printable(reply)!r} after writing {path}")
-        sock.sendall(b"reset")
+        try:
+            sock.settimeout(timeout)
+            sock.sendall(b"reset")
+        except OSError as exc:
+            raise pixer.PixerError(f"wrote {path}, but failed to send reset: {exc}") from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -230,7 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.install and args.restore:
@@ -253,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             battery = pixer.read_battery(args.host, args.port)
             if battery < MIN_BATTERY:
                 raise pixer.PixerError(f"battery is {battery}%; charge the frame to {MIN_BATTERY}% first")
+            pixer.SHOWN_PATH.unlink(missing_ok=True)
             install(image, path, args.host, args.port)
         other = next(slot for slot in SLOTS if slot != args.slot)
         after_app = "" if other == 3 else ", or --slot 3 if the Pixer! app updates the firmware first"

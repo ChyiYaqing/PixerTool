@@ -1,6 +1,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 import shutil
 import socket
 import struct
@@ -272,8 +273,8 @@ class TestCardTests(unittest.TestCase):
 
 
 class ImageSizeTests(unittest.TestCase):
-    def probe(self, stdout):
-        result = unittest.mock.Mock(stdout=stdout, stderr="")
+    def probe(self, stdout, returncode=0, stderr=""):
+        result = unittest.mock.Mock(stdout=stdout, stderr=stderr, returncode=returncode)
         with unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffprobe"), \
                 unittest.mock.patch.object(pixer_upload.subprocess, "run", return_value=result):
             return pixer_upload.probe_image_size(Path("photo.jpg"))
@@ -326,6 +327,27 @@ class ImageSizeTests(unittest.TestCase):
     def test_unreadable_image_is_reported(self):
         with self.assertRaisesRegex(pixer_upload.PixerError, "could not read image dimensions"):
             self.probe("")
+
+    def test_na_rotation_is_treated_as_unrotated(self):
+        self.assertEqual(self.probe("width=400\nheight=200\nrotation=N/A\n"), (400, 200))
+
+    def test_nonzero_ffprobe_exit_fails_even_with_partial_stdout(self):
+        with self.assertRaisesRegex(pixer_upload.PixerError, "corrupt header"):
+            self.probe("width=400\nheight=200\n", returncode=1, stderr="corrupt header")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_leading_dash_filename_is_handled_safely(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "-dash.pgm"
+            target.write_bytes(b"P5\n4 4\n255\n" + bytes(16))
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(folder)
+                self.assertEqual(pixer_upload.probe_image_size(Path("-dash.pgm")), (4, 4))
+                rgb = pixer_upload.convert_to_rgb(Path("-dash.pgm"), 4, 4)
+                self.assertEqual(len(rgb), 4 * 4 * 3)
+            finally:
+                os.chdir(old_cwd)
 
 
 class TerminalStream(io.StringIO):
@@ -951,6 +973,9 @@ class RegionTests(unittest.TestCase):
     def test_a_region_outside_the_image_is_refused(self):
         with self.assertRaises(ValueError):
             pixer_upload.panel_region(pixer_upload.Region(1800, 0, 100, 10), *pixer_upload.LANDSCAPE_SIZE)
+        for bad in ((-1, 0, 10, 10), (0, -1, 10, 10), (0, 0, 0, 10), (0, 0, 10, 0)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pixer_upload.panel_region(pixer_upload.Region(*bad), *pixer_upload.LANDSCAPE_SIZE)
 
     def test_region_bytes_hold_the_pixels_of_the_rectangle(self):
         width, height = pixer_upload.PORTRAIT_SIZE
@@ -1004,6 +1029,12 @@ class FrameLockTests(unittest.TestCase):
         with pixer_upload.frame_lock("10.0.0.5", 6000, wait=0):
             with pixer_upload.frame_lock("10.0.0.6", 6000, wait=0):
                 pass
+
+    def test_invalid_lock_hosts_are_refused(self):
+        for bad in ("", "10.0.0.0/24", "../escape", "a\\b", "bad\x00host"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                with pixer_upload.frame_lock(bad, 6000, wait=0):
+                    pass
 
     def test_a_waiter_gets_the_frame_when_the_holder_finishes(self):
         holding = pixer_upload.frame_lock("10.0.0.5", 6000, wait=0)
@@ -1091,6 +1122,13 @@ class TransferFailureTests(unittest.TestCase):
             )
         self.assertEqual(ack, b"#end1#")
         self.assertEqual(sock.sent[-1], b"#MOVE#3")
+
+    def test_invalid_waveform_is_refused_before_connecting(self):
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            for bad in ("", "dd", "x", "10"):
+                with self.subTest(waveform=bad), self.assertRaises(ValueError):
+                    pixer_upload.upload_payload(b"\x11" * 16, "10.1.7.102", 6000, waveform=bad)
+        connect.assert_not_called()
 
     def test_an_upload_forgets_the_shown_picture_before_the_panel_changes(self):
         pixer_upload.SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)

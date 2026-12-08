@@ -3,7 +3,9 @@ import io
 import importlib.util
 import socket
 import sys
+import tempfile
 import threading
+import typing
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -26,6 +28,21 @@ class PatchTests(unittest.TestCase):
     def test_refuses_an_image_that_is_not_stock(self):
         with self.assertRaises(pixer_firmware.pixer.PixerError):
             pixer_firmware.patch(bytes(pixer_firmware.STOCK_SIZE))
+
+    def test_patches_every_entry_on_a_synthetic_stock_image(self):
+        synthetic = bytearray(pixer_firmware.STOCK_SIZE)
+        for offset, stock_hex, _ in pixer_firmware.PATCHES:
+            raw = bytes.fromhex(stock_hex)
+            synthetic[offset : offset + len(raw)] = raw
+        stock = bytes(synthetic)
+        digest = hashlib.sha256(stock).hexdigest()
+        with unittest.mock.patch.object(pixer_firmware, "STOCK_SHA256", digest):
+            patched = pixer_firmware.patch(stock)
+        self.assertEqual(len(patched), len(stock))
+        for offset, _, new_hex in pixer_firmware.PATCHES:
+            raw = bytes.fromhex(new_hex)
+            self.assertEqual(patched[offset : offset + len(raw)], raw)
+        self.assertEqual(typing.get_type_hints(pixer_firmware.main)["return"], int)
 
     @unittest.skipUnless(STOCK_PATH.is_file(), "stock pixer.bin not present")
     def test_produces_the_reviewed_image(self):
@@ -86,7 +103,39 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(mcu.received["after"], b"reset")
 
 
+    def test_install_sets_write_timeout_and_wraps_send_errors(self):
+        sock = unittest.mock.MagicMock()
+        sock.__enter__.return_value = sock
+        timeouts = []
+        sock.settimeout.side_effect = timeouts.append
+        replies = iter(["Hello PC!", "filepath", "Start"])
+        with unittest.mock.patch.object(pixer_firmware.pixer, "connect_to_pixer", return_value=sock), \
+                unittest.mock.patch.object(pixer_firmware.pixer, "query", side_effect=lambda *a: next(replies)), \
+                unittest.mock.patch.object(pixer_firmware, "PATH_GAP", 0.0):
+            sock.sendall.side_effect = [None, socket.timeout("stalled")]
+            with self.assertRaisesRegex(pixer_firmware.pixer.PixerError, "timed out sending firmware data"):
+                pixer_firmware.install(b"img", "/sys/mcuimg3.bin", "127.0.0.1", 6000)
+        self.assertIn(pixer_firmware.WRITE_TIMEOUT, timeouts)
 class SlotTests(unittest.TestCase):
+    def test_cli_forgets_shown_picture_before_installing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shown = Path(folder) / "shown.png"
+            shown.write_bytes(b"stale")
+            observed = []
+            with unittest.mock.patch.object(pixer_firmware.pixer, "SHOWN_PATH", shown), \
+                    unittest.mock.patch.object(Path, "read_bytes", return_value=bytes(pixer_firmware.STOCK_SIZE)), \
+                    unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
+                    unittest.mock.patch.object(pixer_firmware.pixer, "frame_lock"), \
+                    unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=80), \
+                    unittest.mock.patch.object(
+                        pixer_firmware, "install", side_effect=lambda *a: observed.append(shown.exists())
+                    ), \
+                    unittest.mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    unittest.mock.patch("sys.stderr"):
+                code = pixer_firmware.main(["pixer.bin", "--install", "--slot", "3"])
+            self.assertEqual(code, 0)
+            self.assertEqual(observed, [False])
+
     def run_main(self, *args):
         stock = bytes(pixer_firmware.STOCK_SIZE)
         with unittest.mock.patch.object(Path, "read_bytes", return_value=stock), \
