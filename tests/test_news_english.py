@@ -25,10 +25,6 @@ PICK = {"story": 1, "scene": "看到 1Password 事件，你想排查 CI 权限",
         "cn": "我们得收紧 CI 权限。", "phrase": "tighten up", "phrase_cn": "收紧"}
 
 
-def ollama_reply(picks) -> bytes:
-    return json.dumps({"message": {"content": json.dumps({"picks": picks}, ensure_ascii=False)}}).encode()
-
-
 class LoadStoriesTests(unittest.TestCase):
     def write(self, day):
         folder = tempfile.TemporaryDirectory()
@@ -48,26 +44,24 @@ class LoadStoriesTests(unittest.TestCase):
 
 class ChooseTests(unittest.TestCase):
     def test_sends_the_stories_and_returns_the_first_pick(self):
-        with mock.patch.object(ne, "get", return_value=ollama_reply([{**PICK, "english": " We need to tighten up. "}])) as get:
-            pick, story = ne.choose(STORIES, "http://mini:11434", "gemma4:12b")
+        with mock.patch.object(ne, "chat", return_value={"picks": [{**PICK, "english": " We need to tighten up. "}]}) as chat:
+            pick, story = ne.choose(STORIES, "http://mini:8080", "qwen")
         self.assertEqual((pick["english"], story), ("We need to tighten up.", STORIES[0]))
-        url, _, data = get.call_args.args
-        sent = json.loads(data)
-        self.assertEqual((url, sent["model"], sent["format"]), ("http://mini:11434/api/chat", "gemma4:12b", ne.SCHEMA))
-        prompt = sent["messages"][1]["content"]
+        llm, model, _, prompt, schema = chat.call_args.args
+        self.assertEqual((llm, model, schema, chat.call_args.kwargs), ("http://mini:8080", "qwen", ne.SCHEMA, {"temperature": 0.4}))
         for part in ("新闻 1：1Password Security Incident", "中文：Ubuntu 安全响应慢。补丁变慢", "评论：观点一；观点二"):
             self.assertIn(part, prompt)
 
     def test_skips_unusable_picks(self):
         bad = [{**PICK, "story": 3}, {**PICK, "story": "1"}, {**PICK, "phrase": "lock down"},
                {**PICK, "english": "word " * 17 + "tighten up"}, {**PICK, "cn": " "}, {**PICK, "phrase": "tighten up our"}, {**PICK, "phrase": "ighten up"}, "not a pick"]
-        with mock.patch.object(ne, "get", return_value=ollama_reply([*bad, {**PICK, "story": 2}])):
+        with mock.patch.object(ne, "chat", return_value={"picks": [*bad, {**PICK, "story": 2}]}):
             _, story = ne.choose(STORIES, "http://o", "m")
         self.assertEqual(story, STORIES[1])
 
     def test_no_usable_pick_is_an_error(self):
         for picks in ([], [{**PICK, "phrase": "lock down"}]):
-            with self.subTest(picks=picks), mock.patch.object(ne, "get", return_value=ollama_reply(picks)):
+            with self.subTest(picks=picks), mock.patch.object(ne, "chat", return_value={"picks": picks}):
                 with self.assertRaisesRegex(RuntimeError, "no story"):
                     ne.choose(STORIES, "http://o", "m")
 
@@ -88,7 +82,7 @@ class MainTests(unittest.TestCase):
             cards = Path(folder) / "cards.json"
             cards.write_text(json.dumps({"day": (dt.date.today() - dt.timedelta(days=1)).isoformat(), "stories": STORIES}), encoding="utf-8")
             out = Path(folder) / "card.png"
-            with mock.patch.object(ne, "get", return_value=ollama_reply([PICK])), \
+            with mock.patch.object(ne, "chat", return_value={"picks": [PICK]}), \
                     mock.patch.object(ne, "render") as render, mock.patch("sys.stdout"):
                 self.assertEqual(ne.main([str(cards), "-o", str(out)]), 0)
         page, output, _ = render.call_args.args
@@ -102,10 +96,19 @@ class MainTests(unittest.TestCase):
             cards.write_text("null")
             self.assertEqual(ne.main([str(cards)]), 1)  # not the shape prepare writes
             cards.write_text(json.dumps({"day": (dt.date.today() - dt.timedelta(days=1)).isoformat(), "stories": STORIES}))
-            with mock.patch.object(ne, "get", side_effect=http.client.IncompleteRead(b"{", 100)):
+            with mock.patch.object(ne, "chat", side_effect=http.client.IncompleteRead(b"{", 100)):
                 self.assertEqual(ne.main([str(cards)]), 1)
-            with mock.patch.object(ne, "get", return_value=json.dumps({"message": {"content": "[]"}}).encode()):
+            with mock.patch.object(ne, "chat", return_value=[]):
                 self.assertEqual(ne.main([str(cards)]), 1)
+
+    def test_accepts_legacy_ollama_flag_with_its_default_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cards = Path(folder) / "cards.json"
+            cards.write_text(json.dumps({"day": (dt.date.today() - dt.timedelta(days=1)).isoformat(), "stories": STORIES}), encoding="utf-8")
+            with mock.patch.object(ne, "chat", return_value={"picks": [PICK]}) as chat, \
+                    mock.patch.object(ne, "render"), mock.patch("sys.stdout"):
+                self.assertEqual(ne.main([str(cards), "--ollama", "http://mini:11434"]), 0)
+        self.assertEqual(chat.call_args.args[:2], ("http://mini:11434", "gemma4:12b"))
 
 
 if __name__ == "__main__":
