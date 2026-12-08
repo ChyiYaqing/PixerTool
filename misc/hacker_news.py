@@ -10,14 +10,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import http.client
 import json
-import shutil
 import sys
 import urllib.parse
 from pathlib import Path
 
 from daily_english import CHROME, render
-from github_trending import add_llm_args, chat, get, llm_config, next_card, swap_in, text
+from github_trending import add_llm_args, chat, get, llm_config, next_card, text, write_card_set
 
 API = "https://hacker-news.firebaseio.com/v0"
 COUNT = 8
@@ -59,14 +59,18 @@ def top_stories() -> list[dict]:
             continue
         if entry.get("type") == "story" and live(entry):
             stories.append({**entry, "title": html.unescape(entry.get("title", ""))})  # the API sends HTML
-    return sorted(stories, key=lambda s: s.get("score", 0), reverse=True)
+    return sorted(stories, key=lambda s: int(s.get("score") or 0), reverse=True)
 
 
 def comments(story: dict) -> list[str]:
     """Up to COMMENTS top-level comments, as plain text."""
     found = []
     for number in story.get("kids", [])[:COMMENTS * 2]:  # some are dead or deleted
-        entry = item(number)
+        try:
+            entry = item(number)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            print(f"comment {number}: skipped ({exc!r})", file=sys.stderr)
+            continue
         if entry.get("text") and live(entry):
             found.append(text(entry["text"]))
             if len(found) == COMMENTS:
@@ -86,6 +90,8 @@ def story_prompt(story: dict, said: list[str]) -> str:
 
 def summarise(story: dict, said: list[str], llm: str, model: str) -> dict:
     summary = chat(llm, model, SYSTEM, story_prompt(story, said), SCHEMA)
+    if not isinstance(summary, dict):
+        raise ValueError("the model's reply does not match the schema")
     title, what, views = summary.get("title"), summary.get("what"), summary.get("views")
     if not (isinstance(summary.get("tech"), bool) and isinstance(title, str) and isinstance(what, str)
             and isinstance(views, list) and all(isinstance(v, str) for v in views)):
@@ -98,7 +104,7 @@ def summarise(story: dict, said: list[str], llm: str, model: str) -> dict:
 
 def card_page(story: dict, rank: int, total: int, day: dt.date, model: str) -> str:
     summary = story["summary"]
-    host = (urllib.parse.urlparse(story.get("url", "")).hostname or "news.ycombinator.com").removeprefix("www.")
+    host = (urllib.parse.urlparse(story.get("url") or "").hostname or "news.ycombinator.com").removeprefix("www.")
     views = "".join(f"<li>{html.escape(v)}</li>" for v in summary["views"])
     return f"""<!doctype html><html lang="zh"><head><meta charset="utf-8"><style>
       body {{ margin:0; width:1872px; height:1404px; background:#fff; color:#111; box-sizing:border-box;
@@ -129,7 +135,7 @@ def card_page(story: dict, rank: int, total: int, day: dt.date, model: str) -> s
       <ul>{views}</ul>
       <div class="english">{html.escape(story["title"])}</div>
       <footer><span class="credit">摘要由 {html.escape(model)} 根据标题和评论生成</span>
-              <span><b>▲ {int(story.get("score", 0))}</b>　💬 {int(story.get("descendants", 0))}</span></footer>
+              <span><b>▲ {int(story.get("score") or 0)}</b>　💬 {int(story.get("descendants") or 0)}</span></footer>
     </body></html>"""
 
 
@@ -151,14 +157,8 @@ def prepare(directory: Path, llm: str, model: str, chrome: str, day: dt.date) ->
             chosen.append(story)
     if not chosen:
         raise RuntimeError("no story could be summarised")
-    fresh = directory.with_name(directory.name + ".new")
-    shutil.rmtree(fresh, ignore_errors=True)
-    fresh.mkdir(parents=True)
-    for rank, story in enumerate(chosen, 1):
-        render(card_page(story, rank, len(chosen), day, model), fresh / f"{rank:02}.png", chrome)
-    (fresh / "cards.json").write_text(
-        json.dumps({"day": day.isoformat(), "stories": chosen}, ensure_ascii=False, indent=1), encoding="utf-8")
-    swap_in(fresh, directory)
+    pages = [card_page(story, rank, len(chosen), day, model) for rank, story in enumerate(chosen, 1)]
+    write_card_set(directory, pages, {"day": day.isoformat(), "stories": chosen}, chrome, render)
     return chosen
 
 
@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         for rank, story in enumerate(prepare(args.directory, llm, model, args.chrome, dt.date.today()), 1):
             print(f"{rank:2} {story['summary']['title']}  ({story['title']})")
         return 0
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, http.client.HTTPException) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

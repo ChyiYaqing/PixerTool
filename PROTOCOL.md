@@ -152,8 +152,8 @@ no network command changes that.
 `pixer_firmware.py` patches 139 bytes of the stock image: 58 for the waveform, 43 for the partial load, 9 for the controller power and 29 for refreshing only the loaded area,
 all described below. The `#MOVE#` byte then reaches the display routine. For
 `d`, what the app and PixerTool send, the routine fills the panel white and
-redraws it with GC16, as stock. A digit skips the white fill and refreshes the whole
-area with that waveform mode. The patched image is installed with the app's own
+redraws it with GC16, as stock. A digit skips the white fill and refreshes the
+loaded area with that waveform mode. The patched image is installed with the app's own
 `sendFile` path (see below). On stock firmware `--waveform` changes nothing, because the
 byte is ignored. On a 7.8" frame with the patch installed, `#MOVE#3` updated the
 picture without the white fill or a flash, and `#MOVE#d` still flashed as

@@ -50,9 +50,14 @@ ASK = ("从上面的新闻中挑最多 3 条，按合适程度排序，各自引
 
 def load_stories(path: Path, today: dt.date) -> list[dict]:
     saved = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict) or not isinstance(saved.get("day"), str):
+        raise ValueError(f"{path} is not a valid Hacker News cards file")
     if dt.date.fromisoformat(saved["day"]) != today - dt.timedelta(days=1):
         raise RuntimeError(f"the Hacker News cards are from {saved['day']}, not last night")
-    return saved["stories"]
+    stories = saved.get("stories")
+    if not isinstance(stories, list) or not stories:
+        raise RuntimeError("no stories in last night's Hacker News cards")
+    return stories
 
 
 def news_prompt(stories: list[dict]) -> str:
@@ -73,16 +78,19 @@ def usable(pick: dict, total: int) -> bool:
     texts = [pick.get(key) for key in ("scene", "english", "cn", "phrase", "phrase_cn")]
     if not all(isinstance(t, str) and t.strip() for t in texts):
         return False
-    english, phrase = pick["english"].strip(), pick["phrase"].strip()
+    english = pick["english"].strip().replace("'", "’")
+    phrase = pick["phrase"].strip().replace("'", "’")
+    story = pick.get("story")
     # A phrase like "audit our" is not something to remember on its own.
-    return (isinstance(pick.get("story"), int) and 1 <= pick["story"] <= total
-            and find_phrase(phrase, english) and len(english.split()) <= MAX_WORDS
+    return (isinstance(story, int) and not isinstance(story, bool) and 1 <= story <= total
+            and find_phrase(phrase, english) is not None and len(english.split()) <= MAX_WORDS
             and phrase.split()[-1].lower() not in LOOSE_ENDS)
 
 
 def choose(stories: list[dict], llm: str, model: str) -> tuple[dict, dict]:
     """The model's first usable pick, stripped, and the story it came from."""
-    picks = chat(llm, model, SYSTEM, news_prompt(stories), SCHEMA, temperature=0.4).get("picks")
+    reply = chat(llm, model, SYSTEM, news_prompt(stories), SCHEMA, temperature=0.4)
+    picks = reply.get("picks") if isinstance(reply, dict) else None
     for pick in picks if isinstance(picks, list) else []:
         if isinstance(pick, dict) and usable(pick, len(stories)):
             pick = {key: value.strip() if isinstance(value, str) else value for key, value in pick.items()}
@@ -93,7 +101,10 @@ def choose(stories: list[dict], llm: str, model: str) -> tuple[dict, dict]:
 def card_page(pick: dict, story: dict, day: dt.date) -> str:
     english = pick["english"].replace("'", "’")
     phrase = pick["phrase"].replace("'", "’")
-    start, end = find_phrase(phrase, english).span()
+    match = find_phrase(phrase, english)
+    if match is None:
+        raise ValueError(f"phrase {phrase!r} not found in sentence")
+    start, end = match.span()
     sentence = (html.escape(english[:start]) + f"<u>{html.escape(english[start:end])}</u>"
                 + html.escape(english[end:]))
     size = 112 if len(english) <= 60 else 96

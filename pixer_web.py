@@ -7,6 +7,7 @@ import argparse
 import io
 import ipaddress
 import json
+import signal
 import socket
 import sys
 import tempfile
@@ -15,13 +16,14 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 from urllib.parse import parse_qs, urlsplit
 
 import pixer_upload as pixer
 
 DEFAULT_WEB_PORT = 8000
 MAX_UPLOAD = 50 * 1024 * 1024
-FITS = ("cover", "contain")
+FITS = pixer.FITS
 READ_TIMEOUT = 30.0
 UPLOAD_DEADLINE = 120.0
 
@@ -93,7 +95,7 @@ send.addEventListener("click", async () => {
 """
 
 
-def image_problem(data: bytes) -> str | None:
+def image_problem(data: bytes) -> Optional[str]:
     """Accept only JPEG and PNG, so ffmpeg never probes playlists or other formats."""
     if data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n"):
         return None
@@ -172,23 +174,26 @@ class UploadHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.reply(HTTPStatus.CONFLICT, "Another photo is being sent. Try again in a moment.")
             return
+        self.server._upload_started()
         try:
-            # Hold the frame against other processes too, such as a scheduled
-            # upload, before reading the photo: a busy frame is refused at once.
-            with pixer.frame_lock(self.server.frame_host, self.server.frame_port, wait=0):
-                status, message = self.receive(length, fit)
-        except pixer.FrameBusy:
-            self.close_connection = True
-            status, message = HTTPStatus.CONFLICT, "The frame is busy with another upload. Try again in a minute."
-        except OSError as exc:
-            # The lock file itself could not be opened, for example another user's.
-            self.close_connection = True
-            status, message = HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not reserve the frame: {exc}"
+            try:
+                # Hold the frame against other processes too, such as a scheduled
+                # upload, before reading the photo: a busy frame is refused at once.
+                with pixer.frame_lock(self.server.frame_host, self.server.frame_port, wait=0):
+                    status, message = self.receive(length, fit)
+            except pixer.FrameBusy:
+                self.close_connection = True
+                status, message = HTTPStatus.CONFLICT, "The frame is busy with another upload. Try again in a minute."
+            except (OSError, ValueError) as exc:
+                self.close_connection = True
+                status, message = HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not reserve the frame: {exc}"
+            finally:
+                # Free the frame before replying: a client may send its next photo as
+                # soon as it reads the reply.
+                self.server.frame_lock.release()
+            self.reply(status, message)
         finally:
-            # Free the frame before replying: a client may send its next photo as
-            # soon as it reads the reply.
-            self.server.frame_lock.release()
-        self.reply(status, message)
+            self.server._upload_finished()
 
     def receive(self, length: int, fit: str) -> tuple[HTTPStatus, str]:
         try:
@@ -208,15 +213,18 @@ class UploadHandler(BaseHTTPRequestHandler):
         """Read the photo, giving up after UPLOAD_DEADLINE however steadily it trickles in."""
         deadline = time.monotonic() + UPLOAD_DEADLINE
         body = bytearray()
-        while len(body) < length:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise socket.timeout("upload deadline passed")
-            self.connection.settimeout(min(self.timeout, remaining))
-            chunk = self.rfile.read1(min(length - len(body), 64 * 1024))
-            if not chunk:
-                break
-            body.extend(chunk)
+        try:
+            while len(body) < length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("upload deadline passed")
+                self.connection.settimeout(min(self.timeout, remaining))
+                chunk = self.rfile.read1(min(length - len(body), 64 * 1024))
+                if not chunk:
+                    break
+                body.extend(chunk)
+        finally:
+            self.connection.settimeout(self.timeout)
         return bytes(body)
 
     def send_to_frame(self, image: bytes, fit: str) -> tuple[HTTPStatus, str]:
@@ -258,13 +266,29 @@ class PixerWebServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(
-        self, address: tuple[str, int], frame_host: str, frame_port: int, min_battery: int | None = None
+        self, address: tuple[str, int], frame_host: str, frame_port: int, min_battery: Optional[int] = None
     ) -> None:
         super().__init__(address, UploadHandler)
         self.frame_host = frame_host
         self.frame_port = frame_port
         self.min_battery = min_battery
         self.frame_lock = threading.Lock()
+        self._upload_cond = threading.Condition()
+        self._active_uploads = 0
+
+    def _upload_started(self) -> None:
+        with self._upload_cond:
+            self._active_uploads += 1
+
+    def _upload_finished(self) -> None:
+        with self._upload_cond:
+            self._active_uploads -= 1
+            if self._active_uploads == 0:
+                self._upload_cond.notify_all()
+
+    def wait_for_uploads(self, timeout: float = 30.0) -> bool:
+        with self._upload_cond:
+            return self._upload_cond.wait_for(lambda: self._active_uploads == 0, timeout=timeout)
 
 
 def find_frame(port: int) -> str:
@@ -300,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         host = args.host or find_frame(args.port)
@@ -312,11 +336,23 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Sending photos to the Pixer frame at {host}:{args.port}")
     print(f"On a phone on the same network, open http://{address}:{args.web_port}")
     print("Press Ctrl-C to stop.", flush=True)
-    with server:
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            print("\nstopped")
+    previous_sigterm = None
+    install_sigterm = hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread()
+    if install_sigterm:
+        def _stop(_signum, _frame) -> None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        previous_sigterm = signal.signal(signal.SIGTERM, _stop)
+    try:
+        with server:
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                print("\nstopped")
+            server.wait_for_uploads()
+    finally:
+        if install_sigterm and previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm)
     return 0
 
 

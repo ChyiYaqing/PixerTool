@@ -21,7 +21,8 @@ except ImportError:
 CWD = "/work/PixerTool"
 
 
-_BASE = datetime.now().replace(microsecond=0) - timedelta(minutes=5)
+_NOW = datetime.now().replace(microsecond=0)
+_BASE = _NOW - timedelta(minutes=5)
 
 
 def iso(minute: int, second: int = 0) -> str:
@@ -92,7 +93,7 @@ class ClaudeAdapterTests(unittest.TestCase):
         return self.projects / "-work-PixerTool" / f"{name}.jsonl"
 
     def test_missing_root_returns_empty(self) -> None:
-        self.assertEqual(ab.poll_claude(self.projects / "missing", {}, datetime.now()), [])
+        self.assertEqual(ab.poll_claude(self.projects / "missing", {}, _NOW), [])
 
     def test_ask_user_question_and_exit_plan_mode(self) -> None:
         write_jsonl(
@@ -112,7 +113,7 @@ class ClaudeAdapterTests(unittest.TestCase):
             claude_tool_use("p2", "ExitPlanMode", {}, minute=2),
         )
 
-        sessions = {Path(s.key.split(":", 1)[1]).stem: s for s in ab.poll_claude(self.projects, self.known, datetime.now())}
+        sessions = {Path(s.key.split(":", 1)[1]).stem: s for s in ab.poll_claude(self.projects, self.known, _NOW)}
         self.assertEqual(sessions["ask"].state, "waiting")
         self.assertTrue(sessions["ask"].needs_input)
         self.assertEqual(sessions["ask"].tool, "AskUserQuestion")
@@ -135,7 +136,7 @@ class ClaudeAdapterTests(unittest.TestCase):
             claude_reply("已经部署完成。", minute=3),
             claude_turn_end(minute=4),
         )
-        sessions = ab.poll_claude(self.projects, self.known, datetime.now())
+        sessions = ab.poll_claude(self.projects, self.known, _NOW)
         self.assertEqual(len(sessions), 1)
         s = sessions[0]
         self.assertEqual(s.state, "waiting")
@@ -152,10 +153,10 @@ class ClaudeAdapterTests(unittest.TestCase):
         )
         stale_path = self._path("stale")
         write_jsonl(stale_path, claude_prompt("旧会话", minute=0), claude_turn_end(minute=1))
-        old_ts = time.time() - 20 * 60
+        old_ts = _NOW.timestamp() - 20 * 60
         os.utime(stale_path, (old_ts, old_ts))
 
-        sessions = ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=5))
+        sessions = ab.poll_claude(self.projects, self.known, _NOW, active=timedelta(minutes=5))
         self.assertEqual(cs.ACTIVE, original_active)
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0].state, "running")
@@ -163,7 +164,7 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertEqual(sessions[0].tool, "Bash")
 
     def test_recently_touched_file_with_old_turn_is_excluded_and_markdown_is_cleaned(self) -> None:
-        old_turn = (datetime.now() - timedelta(hours=3)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        old_turn = (_NOW - timedelta(hours=3)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         stale_content = self._path("touched_old")
         write_jsonl(
             stale_content,
@@ -183,7 +184,7 @@ class ClaudeAdapterTests(unittest.TestCase):
             claude_reply("## 结论 **通过** 见 `pixer_upload.py`", minute=1),
             claude_turn_end(minute=2),
         )
-        sessions = ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=15))
+        sessions = ab.poll_claude(self.projects, self.known, _NOW, active=timedelta(minutes=15))
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0].message, "结论 通过 见 pixer_upload.py")
 
@@ -200,7 +201,7 @@ class AntigravityAdapterTests(unittest.TestCase):
         return self.brain / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
 
     def test_missing_root_returns_empty(self) -> None:
-        self.assertEqual(ab.poll_antigravity(self.brain / "missing", {}, datetime.now()), [])
+        self.assertEqual(ab.poll_antigravity(self.brain / "missing", {}, _NOW), [])
 
     def test_top_level_lifecycle_and_ask_question(self) -> None:
         path = self._transcript("conv-main")
@@ -221,7 +222,7 @@ class AntigravityAdapterTests(unittest.TestCase):
                 "created_at": iso(1),
             },
         )
-        sessions = ab.poll_antigravity(self.brain, self.known, datetime.now())
+        sessions = ab.poll_antigravity(self.brain, self.known, _NOW)
         self.assertEqual(len(sessions), 1)
         s = sessions[0]
         self.assertEqual(s.agent, "Antigravity")
@@ -233,7 +234,7 @@ class AntigravityAdapterTests(unittest.TestCase):
 
         # Tool completes -> thinking
         write_jsonl(path, {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": iso(2)})
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "thinking")
 
         # Planner asks a question (JSON-encoded questions string) and GENERIC RUNNING does not clobber it
@@ -253,7 +254,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             },
             {"step_index": 4, "type": "GENERIC", "status": "RUNNING", "created_at": iso(3, 5)},
         )
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertTrue(s.needs_input)
         self.assertEqual(s.tool, "ask_question")
@@ -271,7 +272,7 @@ class AntigravityAdapterTests(unittest.TestCase):
                 "created_at": iso(5),
             },
         )
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertFalse(s.needs_input)
         self.assertEqual(s.tool, "")
@@ -287,7 +288,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             self._transcript("sub-src"),
             {"step_index": 0, "type": "GENERIC", "source": "SYSTEM", "content": "internal", "created_at": iso(0)},
         )
-        self.assertEqual(ab.poll_antigravity(self.brain, self.known, datetime.now()), [])
+        self.assertEqual(ab.poll_antigravity(self.brain, self.known, _NOW), [])
 
     def test_incremental_partial_line_and_truncation(self) -> None:
         path = self._transcript("conv-inc")
@@ -295,17 +296,17 @@ class AntigravityAdapterTests(unittest.TestCase):
         second = {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "完成了", "created_at": iso(1)}
         encoded = json.dumps(second, ensure_ascii=False)
         write_jsonl(path, first, tail=encoded[:25])
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "thinking")
         with path.open("a", encoding="utf-8") as fh:
             fh.write(encoded[25:] + "\n")
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertEqual(s.message, "完成了")
 
         # Rewritten shorter is re-read cleanly
         path.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": "重来", "created_at": iso(2)}) + "\n", encoding="utf-8")
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.title, "重来")
         self.assertEqual(s.state, "thinking")
 
@@ -326,13 +327,13 @@ class AntigravityAdapterTests(unittest.TestCase):
             },
             {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": iso(1, 5)},
         )
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertTrue(s.needs_input)
         self.assertEqual(s.message, "是否合并 PR？")
 
         write_jsonl(path, {"step_index": 3, "type": "GENERIC", "status": "DONE", "created_at": iso(2)})
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "thinking")
         self.assertFalse(s.needs_input)
 
@@ -347,7 +348,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             },
             {"step_index": 5, "type": "GENERIC", "status": "ERROR", "created_at": iso(2, 20)},
         )
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "thinking")
         self.assertEqual(s.tool, "")
 
@@ -362,7 +363,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             },
             {"step_index": 7, "type": "GENERIC", "status": "CANCELED", "created_at": iso(2, 40)},
         )
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertEqual(s.tool, "")
 
@@ -391,11 +392,64 @@ class AntigravityAdapterTests(unittest.TestCase):
         original_tail = ab.TAIL
         ab.TAIL = 350
         self.addCleanup(setattr, ab, "TAIL", original_tail)
-        s = ab.poll_antigravity(self.brain, {}, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, {}, _NOW)[0]
         self.assertEqual(s.title, "大任务")
         self.assertEqual(s.project, "PixerTool")
         self.assertEqual(s.state, "thinking")
         self.assertFalse(s.needs_input)
+
+    def test_large_transcript_header_timestamp_does_not_drop_active_session(self) -> None:
+        path = self._transcript("conv-old-header")
+        old_iso = (_NOW.astimezone() - timedelta(hours=3)).isoformat()
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "长会话", "created_at": old_iso},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "run_command", "args": {"Cwd": CWD}}],
+                "created_at": old_iso,
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "x" * 600, "created_at": old_iso},
+            {"step_index": 3, "type": "GENERIC", "status": "RUNNING"},
+        )
+        original_tail = ab.TAIL
+        ab.TAIL = 200
+        self.addCleanup(setattr, ab, "TAIL", original_tail)
+        sessions = ab.poll_antigravity(self.brain, {}, _NOW)
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0].title, "长会话")
+
+    def test_parallel_antigravity_tool_completion_does_not_clear_pending_ask(self) -> None:
+        path = self._transcript("conv-parallel-ask")
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "并行提问", "created_at": iso(0)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "ask_question", "args": {"questions": [{"question": "要继续吗？"}]}},
+                    {"name": "read_file", "args": {"Path": f"{CWD}/README.md"}},
+                ],
+                "created_at": iso(1),
+            },
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": iso(1, 5), "content": "File contents"},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
+        self.assertEqual(s.state, "waiting")
+        self.assertTrue(s.needs_input)
+        self.assertEqual(s.tool, "ask_question")
+        write_jsonl(
+            path,
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": iso(2), "content": "A1: 继续"},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
+        self.assertEqual((s.state, s.needs_input, s.tool), ("thinking", False, ""))
 
 
 class CodexAdapterTests(unittest.TestCase):
@@ -410,7 +464,7 @@ class CodexAdapterTests(unittest.TestCase):
         return self.root / "2026" / "12" / "08" / f"{name}.jsonl"
 
     def test_missing_root_returns_empty(self) -> None:
-        self.assertEqual(ab.poll_codex(self.root / "missing", {}, datetime.now()), [])
+        self.assertEqual(ab.poll_codex(self.root / "missing", {}, _NOW), [])
 
     def test_codex_lifecycle_and_child_thread_skipped(self) -> None:
         main_path = self._path("main")
@@ -440,7 +494,7 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "function_call", "name": "exec_command", "call_id": "c1", "arguments": "{}"},
             },
         )
-        sessions = ab.poll_codex(self.root, self.known, datetime.now())
+        sessions = ab.poll_codex(self.root, self.known, _NOW)
         self.assertEqual(len(sessions), 1)
         s = sessions[0]
         self.assertEqual(s.agent, "Codex")
@@ -465,7 +519,7 @@ class CodexAdapterTests(unittest.TestCase):
                 },
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        s = ab.poll_codex(self.root, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertTrue(s.needs_input)
         self.assertEqual(s.tool, "request_user_input")
@@ -481,7 +535,7 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "task_complete", "last_agent_message": "全部单元测试已通过。"},
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        s = ab.poll_codex(self.root, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertFalse(s.needs_input)
         self.assertEqual(s.tool, "")
@@ -524,7 +578,7 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "task_complete", "last_agent_message": "后台检查已完成"},
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        s = ab.poll_codex(self.root, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertTrue(s.needs_input)
         self.assertEqual(s.message, "采用哪种迁移方式？")
@@ -538,7 +592,7 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "选方案 A"}]},
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        s = ab.poll_codex(self.root, self.known, _NOW)[0]
         self.assertEqual(s.state, "thinking")
         self.assertFalse(s.needs_input)
 
@@ -562,12 +616,12 @@ class CodexAdapterTests(unittest.TestCase):
         ab.TAIL = 300
         self.addCleanup(setattr, ab, "TAIL", original_tail)
         fresh_known: dict = {}
-        sessions = {Path(x.key.split(":", 1)[1]).stem: x for x in ab.poll_codex(self.root, fresh_known, datetime.now())}
+        sessions = {Path(x.key.split(":", 1)[1]).stem: x for x in ab.poll_codex(self.root, fresh_known, _NOW)}
         self.assertEqual(sessions["big"].title, "最初的任务标题")
         self.assertEqual(sessions["big"].message, "尾部完成")
 
         big.unlink()
-        ab.poll_codex(self.root, fresh_known, datetime.now())
+        ab.poll_codex(self.root, fresh_known, _NOW)
         self.assertNotIn(big, fresh_known)
 
     def test_turn_aborted_fallback_assistant_message_and_stale_filtered(self) -> None:
@@ -589,10 +643,10 @@ class CodexAdapterTests(unittest.TestCase):
             {"timestamp": iso(0), "type": "session_meta", "payload": {"cwd": CWD}},
             {"timestamp": iso(1), "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "old"}},
         )
-        old_ts = time.time() - 30 * 60
+        old_ts = _NOW.timestamp() - 30 * 60
         os.utime(stale_path, (old_ts, old_ts))
 
-        sessions = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))
+        sessions = ab.poll_codex(self.root, self.known, _NOW, active=timedelta(minutes=15))
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0].state, "waiting")
         self.assertFalse(sessions[0].needs_input)
@@ -615,7 +669,7 @@ class MonitorIntegrationTests(unittest.TestCase):
                 {"timestamp": iso(1), "type": "event_msg", "payload": {"type": "task_started"}},
             )
             monitor = ab.Monitor(claude_projects=c_dir, antigravity=a_dir, codex=x_dir)
-            sessions = monitor.poll(datetime.now())
+            sessions = monitor.poll(_NOW)
             self.assertEqual({s.agent for s in sessions}, {"Claude Code", "Antigravity", "Codex"})
 
 
@@ -799,6 +853,14 @@ class PreviewTests(unittest.TestCase):
                     with Image.open(out) as image:
                         self.assertEqual(image.size, (1872, 1404))
                         self.assertEqual(image.convert("L").getextrema()[0], 0)
+
+    def test_active_minutes_rejects_non_positive(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(EXAMPLES / "agent_board.py"), "--active-minutes", "0", "--preview", "unused.png"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--active-minutes must be at least 1", result.stderr)
 
 
 if __name__ == "__main__":

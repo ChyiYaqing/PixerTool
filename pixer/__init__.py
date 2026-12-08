@@ -40,13 +40,13 @@ picture.
 
 The package also does what pixer_upload.py and pixer_firmware.py do:
 
-- discover(network=None): the frames that answer on a network, by default this computer's /24.
+- discover(network=None, port=6000): the frames that answer on a network, by default this computer's /24.
 - setup_wifi(ssid, password): from the frame's hotspot, join it to a WPA2 network.
 - patch_firmware(stock): the stock MCU image, patched for flash-free and partial updates.
-- Pixer.ping() and Pixer.battery(): whether the frame answers, and its battery level.
+- Pixer.ping(), Pixer.battery(), and Pixer.status(): reachability, battery level, and firmware versions.
 - Pixer.show(path, fit=..., orientation=...): the command line's --fit and --orientation for a file.
 - Pixer.clear(): the whole panel white, with the stock redraw.
-- Pixer.send(image, waveform=..., region=None): the picture or a rectangle of it as given, with that waveform.
+- Pixer.send(image, waveform=..., region=None, fit=..., orientation=...): the picture or a rectangle of it as given, with that waveform.
 - Pixer.install_firmware(stock, slot=..., restore=False): write the patched (or stock) firmware to the MCU slot
   the frame is not running. The frame restarts.
 - Pixer(min_battery=...): below it, show, clear, and send raise LowBattery and send nothing.
@@ -88,8 +88,9 @@ FIRMWARE = ("stock", "waveform", "partial")
 FAST = "3"  # no white fill and no flash, for a local change
 REPLACE = "2"  # one flash and no white fill: clears the old picture's ghost
 CLEAN = "d"  # the stock redraw: white fill, then the flash
-WAVEFORMS = (*"0123456789", CLEAN)  # what Pixer.send takes
+WAVEFORMS = _pixer.WAVEFORMS
 PANEL = _pixer.LANDSCAPE_SIZE  # packed frames are always landscape rows
+FRAME_BYTES = PANEL[0] * PANEL[1] // 2
 NEW_PICTURE = 0.5  # a change over this share of the panel counts as a new picture
 FULL_AFTER = 1800.0  # seconds: the default for Pixer(full_after=...)
 BATTERY_REUSE = 300.0  # seconds one battery reading serves Pixer(min_battery=...)
@@ -116,8 +117,18 @@ class Shown(NamedTuple):
     fast: int  # flash-free updates Pixer.show has sent since then
 
 
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def changed_box(previous: bytes, current: bytes) -> Optional[Region]:
     """The panel rectangle, to the pixel pair, where two packed frames differ."""
+    if len(previous) != FRAME_BYTES or len(current) != FRAME_BYTES:
+        raise ValueError(f"packed frames must be {FRAME_BYTES} bytes")
     row = PANEL[0] // 2
     top = bottom = None
     left, right = row, 0
@@ -137,6 +148,10 @@ def changed_box(previous: bytes, current: bytes) -> Optional[Region]:
 
 def plan(previous: Optional[bytes], current: bytes, firmware: str, clean: bool = False) -> Update:
     """How to bring the panel from previous to current. Both are packed frames."""
+    if firmware not in FIRMWARE:
+        raise ValueError(f"firmware must be one of {', '.join(FIRMWARE)}")
+    if len(current) != FRAME_BYTES:
+        raise ValueError(f"packed frame must be {FRAME_BYTES} bytes")
     if clean:
         return Update("full", None, CLEAN, len(current))
     box = None
@@ -182,9 +197,12 @@ def shown_frame(frame: str) -> Optional[Shown]:
             or (width, height) not in (_pixer.LANDSCAPE_SIZE, _pixer.PORTRAIT_SIZE)
         ):
             return None
-        rows = zlib.decompress(pixels)
         stride = width + 1
-        if len(rows) != stride * height or any(rows[::stride]):  # only unfiltered rows, as gray_png writes
+        limit = stride * height
+        decompressor = zlib.decompressobj()
+        rows = decompressor.decompress(pixels, limit + 1)
+        filter_bytes = rows[::stride]
+        if not decompressor.eof or len(rows) != limit or any(filter_bytes):
             return None
         gray = b"".join(rows[y * stride + 1 : (y + 1) * stride] for y in range(height))
         levels = gray.translate(bytes(value // 17 for value in range(256)))
@@ -234,11 +252,11 @@ class Pixer:
             raise ValueError(f"firmware must be one of {', '.join(FIRMWARE)}")
         if dither not in _pixer.DITHER_METHODS:
             raise ValueError(f"dither must be one of {', '.join(_pixer.DITHER_METHODS)}")
-        if full_after is not None and not 0 < full_after < math.inf:
+        if full_after is not None and not (_is_number(full_after) and 0 < full_after < math.inf):
             raise ValueError("full_after must be a number of seconds above 0, or None")
-        if full_every is not None and not (isinstance(full_every, int) and full_every >= 1):
+        if full_every is not None and not (_is_int(full_every) and full_every >= 1):
             raise ValueError("full_every must be a whole number from 1, or None")
-        if min_battery is not None and not (isinstance(min_battery, int) and 0 <= min_battery <= 100):
+        if min_battery is not None and not (_is_int(min_battery) and 0 <= min_battery <= 100):
             raise ValueError("min_battery must be a whole number from 0 to 100, or None")
         self.host, self.port = host, port
         self.full_after, self.full_every = full_after, full_every
@@ -307,7 +325,7 @@ class Pixer:
                 raise ValueError('a region needs firmware="partial"')
             if waveform == CLEAN:
                 raise ValueError('a region needs a digit waveform: "d" fills the whole panel white first')
-            if len(region) != 4 or not all(isinstance(value, int) for value in region):
+            if len(region) != 4 or not all(_is_int(value) for value in region):
                 raise ValueError("a region is four whole numbers: x, y, width, height")
             if min(region[:2]) < 0 or min(region[2:]) < 1:
                 raise ValueError("a region needs x and y from 0, and a width and height from 1")
@@ -328,7 +346,7 @@ class Pixer:
         next show sends the whole picture. On the 7.8" frame a restart can drop
         it off the LAN until a 15 s reset (hold the power button) and setup_wifi.
         """
-        if not (isinstance(slot, int) and slot in _firmware.SLOTS):
+        if not (_is_int(slot) and slot in _firmware.SLOTS):
             raise ValueError(f"slot must be one of {', '.join(map(str, _firmware.SLOTS))}")
         stock = bytes(stock)  # a copy, so the image checked is the image written
         _firmware.check_stock(stock)

@@ -16,6 +16,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import warnings
 import zlib
@@ -56,6 +57,7 @@ DIFFUSION_KERNELS = {
     "none": (),
 }
 DITHER_METHODS = ("app", *DIFFUSION_KERNELS)
+WAVEFORMS = (*"0123456789", "d")
 FITS = ("cover", "contain")
 ORIENTATIONS = ("auto", "landscape", "portrait")
 # Refuses decompression bombs while allowing 48-megapixel phone photos.
@@ -86,6 +88,8 @@ def frame_lock(host: str, port: int, wait: float) -> Iterator[None]:
     The lock is a file shared by every PixerTool process on this computer.
     Waits up to `wait` seconds for another holder to finish.
     """
+    if not host or "/" in host or "\\" in host or "\x00" in host:
+        raise ValueError(f"invalid host for frame lock: {host!r}")
     path = LOCK_DIR / f"pixer-{host}-{port}.lock"
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
@@ -123,6 +127,11 @@ def run_tool(command: list[str], text: bool = False) -> subprocess.CompletedProc
         raise PixerError(f"{name} took longer than {FFMPEG_TIMEOUT:.0f} seconds") from exc
 
 
+def _ffmpeg_input(image_path: Path) -> str:
+    text = str(image_path)
+    return f"./{text}" if text.startswith("-") else text
+
+
 def probe_image_size(image_path: Path) -> tuple[int, int]:
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
@@ -131,6 +140,8 @@ def probe_image_size(image_path: Path) -> tuple[int, int]:
         ffprobe,
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
         "-max_pixels",
         str(MAX_PIXELS),
         "-select_streams",
@@ -141,16 +152,21 @@ def probe_image_size(image_path: Path) -> tuple[int, int]:
         "frame=width,height:frame_side_data=rotation",
         "-of",
         "default=noprint_wrappers=1",
-        str(image_path),
+        "-i",
+        _ffmpeg_input(image_path),
     ]
     result = run_tool(command, text=True)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "unsupported or unreadable image"
+        raise PixerError(f"could not read image dimensions: {detail}")
     fields = dict(
         line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
     )
     try:
         width, height = int(fields["width"]), int(fields["height"])
-        rotation = int(float(fields.get("rotation", "0")))
-    except (KeyError, ValueError) as exc:
+        raw_rotation = fields.get("rotation", "0").strip()
+        rotation = 0 if raw_rotation in ("", "N/A") else int(float(raw_rotation))
+    except (KeyError, ValueError, OverflowError) as exc:
         detail = result.stderr.strip() or "unsupported or unreadable image"
         raise PixerError(f"could not read image dimensions: {detail}") from exc
     if width <= 0 or height <= 0:
@@ -190,10 +206,12 @@ def convert_to_rgb(
         ffmpeg,
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
         "-max_pixels",
         str(MAX_PIXELS),
         "-i",
-        str(image_path),
+        _ffmpeg_input(image_path),
         "-vf",
         transform,
         "-frames:v",
@@ -365,7 +383,7 @@ def remember_shown(
     payload: bytes, width: int, height: int, frame: str = "", notes: Optional[dict[str, str]] = None
 ) -> None:
     """Keep a picture of what was just uploaded, as frame shows it. Never fails the upload."""
-    fresh = SHOWN_PATH.with_name(f"{SHOWN_PATH.name}.{os.getpid()}.new")  # its own, even beside another upload
+    fresh = SHOWN_PATH.with_name(f"{SHOWN_PATH.name}.{os.getpid()}.{threading.get_ident()}.new")
     try:
         SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
         fresh.write_bytes(gray_png(unpack_4bit(payload, width, height), width, height, frame, notes))
@@ -454,6 +472,8 @@ def parse_region(text: str) -> Region:
 def panel_region(region: Region, width: int, height: int) -> Region:
     """Map a rectangle of a width x height image onto the packed panel, grown to what the firmware loads."""
     x, y, w, h = region
+    if min(x, y) < 0 or min(w, h) < 1:
+        raise ValueError("region needs x and y from 0, and width and height from 1")
     if x + w > width or y + h > height:
         raise ValueError(f"region {x},{y},{w},{h} does not fit the {width}x{height} image")
     if width < height:  # pack_4bit turns image column c into panel row width - 1 - c
@@ -478,7 +498,7 @@ def region_bytes(payload: bytes, region: Region) -> bytes:
     )
 
 
-def file_header(payload_length: int, region: Region | None = None) -> bytes:
+def file_header(payload_length: int, region: Optional[Region] = None) -> bytes:
     if payload_length < 0 or payload_length > 99_999_999:
         raise ValueError("payload length does not fit the Pixer header")
     if region is not None:
@@ -551,7 +571,7 @@ class Progress:
             self.dirty = False
 
 
-def local_source_address(host: str) -> str | None:
+def local_source_address(host: str) -> Optional[str]:
     """Address this computer would use to reach host; no packets are sent."""
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -805,8 +825,10 @@ def upload_payload(
     ack_timeout: float = 180.0,
     progress_stream=None,
     waveform: str = "d",
-    region: Region | None = None,
+    region: Optional[Region] = None,
 ) -> bytes:
+    if waveform not in WAVEFORMS:
+        raise ValueError(f"waveform must be one of {', '.join(WAVEFORMS)}")
     header = file_header(len(payload), region)
     sent = 0
     progress = Progress(len(payload), stream=progress_stream)
@@ -930,7 +952,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     host_given = args.host is not None
     if not host_given:
@@ -996,7 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {label}: {value}")
             return 0
         if args.image is None:
-            raise PixerError("an image path is required unless --probe is used")
+            raise PixerError("an image path is required unless --probe, --status, --discover, or --setup-wifi is used")
         if not args.image.is_file():
             raise PixerError(f"image does not exist: {args.image}")
         with nullcontext() if args.dry_run else frame_lock(args.host, args.port, LOCK_WAIT):

@@ -558,7 +558,7 @@ class FirmwareTests(unittest.TestCase):
         self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, self.white)
 
     def test_install_refuses_a_slot_that_is_not_2_or_3(self):
-        for slot in (1, 4, 2.0, "3"):
+        for slot in (1, 4, 2.0, "3", True, False):
             with self.subTest(slot=slot), self.assertRaises(ValueError):
                 self.frame.install_firmware(self.STOCK, slot=slot)
         self.install.assert_not_called()
@@ -580,6 +580,56 @@ class FirmwareTests(unittest.TestCase):
         with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0), self.assertRaises(pixer.FrameBusy):
             busy.install_firmware(self.STOCK, slot=3)
         self.install.assert_not_called()
+
+
+class BoundaryHardeningTests(unittest.TestCase):
+    def test_changed_box_and_plan_reject_wrong_lengths_and_firmware(self):
+        valid = b"\xff" * (WIDTH * HEIGHT // 2)
+        with self.assertRaises(ValueError):
+            pixer.changed_box(b"\x00" * 10, b"\x01" * 10)
+        with self.assertRaises(ValueError):
+            pixer.plan(None, b"\x00" * 10, "partial")
+        with self.assertRaises(ValueError):
+            pixer.plan(None, valid, "typo")
+
+    def test_booleans_are_rejected_for_numeric_options_and_regions(self):
+        with self.assertRaises(ValueError):
+            pixer.Pixer("10.0.0.9", firmware="partial", full_after=True)
+        with self.assertRaises(ValueError):
+            pixer.Pixer("10.0.0.9", firmware="partial", full_every=True)
+        with self.assertRaises(ValueError):
+            pixer.Pixer("10.0.0.9", firmware="partial", min_battery=False)
+        frame = pixer.Pixer("10.0.0.9", firmware="partial")
+        with self.assertRaises(ValueError):
+            frame.send(object(), waveform="3", region=(True, 0, 16, 16))
+
+    def test_status_reads_under_the_frame_lock(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder)), \
+                unittest.mock.patch.object(pixer_upload, "read_status", return_value={"Battery": "92%"}) as read_status:
+            frame = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+            self.assertEqual(frame.status(), {"Battery": "92%"})
+            read_status.assert_called_once_with("10.0.0.9", 6000)
+            with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0), self.assertRaises(pixer.FrameBusy):
+                frame.status()
+
+    def test_shown_frame_rejects_oversized_zlib_payloads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shown = Path(folder) / "shown.png"
+            import struct, zlib
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 0, 0, 0, 0)
+            bomb = zlib.compress(b"\x00" * ((WIDTH + 1) * HEIGHT + 4096))
+            shown.write_bytes(
+                b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", ihdr)
+                + chunk(b"tEXt", b"frame\x0010.0.0.9:6000")
+                + chunk(b"IDAT", bomb)
+                + chunk(b"IEND", b"")
+            )
+            with unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", shown):
+                self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
 
 
 if __name__ == "__main__":

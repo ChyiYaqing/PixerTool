@@ -185,6 +185,45 @@ class TranscriptTests(unittest.TestCase):
         os.utime(self.path("b"), (old, old))
         sessions = cs.poll(self.projects, self.known, datetime.now())
         self.assertEqual([session.path for session in sessions], [self.path("a")])
+        self.assertEqual(set(self.known), {self.path("a")})
+
+    def test_pending_clears_on_interrupt_and_turn_end_and_preserves_parallel_ask(self):
+        self.write(
+            prompt("plan", minute=0),
+            tool_use("ask1", "AskUserQuestion", {"questions": [{"question": "继续吗？"}]}, minute=1),
+            tool_use("read1", "Read", {"file_path": "/work/a.py"}, minute=1),
+        )
+        session = cs.poll(self.projects, self.known, datetime.now())[0]
+        self.assertEqual((session.state, session.tool), ("waiting", "AskUserQuestion"))
+
+        self.write(tool_result("read1", minute=2))
+        session = cs.poll(self.projects, self.known, datetime.now())[0]
+        self.assertEqual((session.state, session.tool), ("waiting", "AskUserQuestion"))
+        self.assertIn("ask1", session.pending)
+
+        self.write(
+            {"type": "user", "timestamp": stamp(3), "message": {"content": "[Request interrupted by user for tool use]"}},
+        )
+        session = cs.poll(self.projects, self.known, datetime.now())[0]
+        self.assertEqual(session.state, "waiting")
+        self.assertEqual(session.pending, {})
+
+        self.write(
+            tool_use("ask2", "AskUserQuestion", {"questions": [{"question": "第二个问题？"}]}, minute=4),
+            turn_end(minute=5),
+        )
+        session = cs.poll(self.projects, self.known, datetime.now())[0]
+        self.assertEqual(session.pending, {})
+
+    def test_parse_iso_handles_subsecond_precision_and_malformed_blocks(self):
+        self.assertIsNotNone(cs.parse_iso("2026-12-08T10:00:00.1Z"))
+        self.assertIsNotNone(cs.parse_iso("2026-12-08T10:00:00.123456789+00:00"))
+        self.write(
+            {"type": "assistant", "timestamp": "2026-12-08T10:00:00.1Z", "message": {"content": ["not-a-dict", {"type": "text", "text": "ok"}]}},
+            tool_use("q1", "AskUserQuestion", {"questions": ["raw-string"]}, minute=2),
+        )
+        session = cs.poll(self.projects, self.known, datetime.now())[0]
+        self.assertTrue(any(step.text == "ok" for step in session.steps))
 
     def test_focus_stays_on_a_working_session(self):
         self.write(prompt("first", minute=0), name="a")

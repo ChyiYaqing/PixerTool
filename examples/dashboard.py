@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from common import WEEKDAYS, frame, parser, preview, send
-from pixer.draw import SIZE, canvas, font, wrap
+from pixer.draw import SIZE, canvas, clip, font, wrap
 from notify import NOTES
 
 
@@ -26,7 +26,16 @@ def latest(notes: Path) -> tuple[dict | None, int]:
         lines = notes.read_text(encoding="utf-8").split("\n")  # not splitlines(): JSON may hold U+2028
     except FileNotFoundError:
         return None, 0
-    queued = [json.loads(line) for line in lines if line.strip()]
+    queued = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            note = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(note, dict) and isinstance(note.get("time"), str) and isinstance(note.get("title"), str):
+            queued.append(note)
     today = datetime.now().date().isoformat()
     return (queued[-1] if queued else None), sum(note["time"].startswith(today) for note in queued)
 
@@ -42,10 +51,11 @@ def render(args, now: datetime, note: dict | None, count: int):
         return image
     # Card and count stay under half the panel, so a new notification redraws without a flash.
     draw.rounded_rectangle((80, 380, width - 80, 960), radius=32, fill=225)
-    draw.text((140, 410), note["title"], font=font(96, args.font), fill=0)
+    title_font = font(96, args.font)
+    draw.text((140, 410), clip(note["title"], title_font, width - 420), font=title_font, fill=0)
     draw.text((width - 140, 430), note["time"][11:16], font=font(64, args.font), fill=64, anchor="ra")
     body = font(72, args.font)
-    for row, line in enumerate(wrap(note["body"], body, width - 280, max_lines=4)):
+    for row, line in enumerate(wrap(str(note.get("body") or ""), body, width - 280, max_lines=4)):
         draw.text((140, 560 + row * 90), line, font=body, fill=0)
     draw.text((80, 990), f"今天共 {count} 条通知", font=font(56, args.font), fill=64)
     return image

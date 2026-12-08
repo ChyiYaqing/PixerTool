@@ -203,6 +203,22 @@ class MainTests(unittest.TestCase):
             self.assertEqual(hn.main(["prepare", "d", "--ollama", "http://mini:11434"]), 0)
         self.assertEqual(prepare.call_args.args[1:3], ("http://mini:11434", "gemma4:12b"))
 
+    def test_single_comment_failure_and_null_story_fields_are_tolerated(self):
+        def fake_item(num):
+            if num == 2:
+                raise OSError("timeout")
+            return {"text": f"comment {num}"}
+
+        with mock.patch.object(hn, "item", side_effect=fake_item), mock.patch("sys.stderr"):
+            said = hn.comments({"kids": [1, 2, 3]})
+        self.assertEqual(said, ["comment 1", "comment 3"])
+        page = hn.card_page(
+            {"title": "Null fields", "url": None, "score": None, "descendants": None, "summary": SUMMARY},
+            1, 1, DAY, "m",
+        )
+        self.assertIn("news.ycombinator.com", page)
+        self.assertIn("▲ 0", page)
+
 
 if __name__ == "__main__":
     unittest.main()
