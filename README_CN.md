@@ -320,6 +320,18 @@ card=$(python3 misc/inbox_board.py take ~/inbox || python3 misc/github_trending.
 
 卡片会为每个发件人显示一行由本地 LLM 生成的中文摘要。如果邮件标题或正文包含验证码、密码、银行或金额等敏感词，卡片只会显示发件人与提示，该邮件绝不会发给模型（该检测基于关键词列表，可能漏掉未标明为验证码的数字）。超过 1 MB 的邮件不会下载正文，仅根据标题判断。GitHub 通知最多读取前 50 条，若未读数超出，已读条目可能暂时留在卡片上。磁盘上只保存发件人和卡片上的一行摘要，邮件原文不会落盘或写入日志。在手机上已读的条目会在下次 `poll` 时从卡片移除。
 
+### 显示一页每日晨报
+
+`misc/morning_brief.py` 把今天的日程（`--ics`）、待处理通知（`--inbox`）、昨晚的 Hacker News（`--hn`）与 GitHub Trending（`--trending`）汇总成一张 1872 × 1404 的单页卡片，适合早上刷新一次替代全天轮播。四个来源按需传入任意组合即可：
+
+```bash
+python3 misc/morning_brief.py --ics ~/cal.ics --inbox ~/inbox --hn ~/hn \
+  --trending ~/trending --llm http://10.1.7.106:8080 -o ~/inbox/morning.png &&
+  python3 pixer_upload.py ~/inbox/morning.png --dither none --host 10.1.7.102 --min-battery 20
+```
+
+传入 `--llm` 时，脚本会把今日日程标题、Gmail 与 GitHub 待处理的发件人与摘要以及昨晚的 HN/GitHub 动态发给指定模型服务，用来提炼一句今日重点并精选最多 5 条动态；Mattermost 原文片段保留在本地，仅发送未读条数。输出的 PNG 会以 `0600` 权限原子写入。不传 `--llm` 时不会发送任何网络请求，直接基于本地文件排版；如果传入 `--llm` 后请求失败或超时，则会回退到本地排版。`--hn` 与 `--trending` 会跳过超过两天的旧 `cards.json`，`--ics` 解析单次事件（不展开 `RRULE` 重复规则）。如果所有已配置来源都为空，脚本以状态码 1 退出，方便定时任务回退到其他卡片。
+
 ### 接入现有 Wi-Fi 网络
 
 先连接相框自带的 Wi-Fi 热点，再执行一次配网命令：

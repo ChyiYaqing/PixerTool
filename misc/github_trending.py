@@ -92,8 +92,9 @@ def chat(llm: str, model: str, system: str, user: str, schema: dict, temperature
         "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}},
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
-    reply = get(f"{llm.rstrip('/')}/v1/chat/completions", {"Content-Type": "application/json"},
-                json.dumps(body).encode(), timeout)
+    base = llm.rstrip("/")
+    endpoint = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+    reply = get(endpoint, {"Content-Type": "application/json"}, json.dumps(body).encode(), timeout)
     return json.loads(json.loads(reply)["choices"][0]["message"]["content"])
 
 

@@ -522,6 +522,31 @@ Only the sender and the card's line are kept on disk; the mail itself is not
 written to disk or to logs. An item read on the phone leaves the card at the
 next poll.
 
+### Show a one-page morning brief
+
+`misc/morning_brief.py` combines today's schedule (`--ics`), pending inbox
+items (`--inbox`), last night's Hacker News (`--hn`), and GitHub Trending
+(`--trending`) into a single 1872 x 1404 card so the frame refreshes once in
+the morning instead of rotating cards all day. Pass any subset of those four
+sources:
+
+```bash
+python3 misc/morning_brief.py --ics ~/cal.ics --inbox ~/inbox --hn ~/hn \
+  --trending ~/trending --llm http://10.1.7.106:8080 -o ~/inbox/morning.png &&
+  python3 pixer_upload.py ~/inbox/morning.png --dither none --host 10.1.7.102 --min-battery 20
+```
+
+Passing `--llm` sends today's schedule titles, Gmail and GitHub inbox senders
+and summaries, and the Hacker News and GitHub Trending items to that server to
+write one focus sentence and select up to five items; Mattermost message
+snippets stay local and only their unread count is sent. The PNG is written
+atomically with `0600` permissions. Omit `--llm` to keep all data local and
+render directly from the files; if `--llm` is passed and the request fails or
+times out, the script falls back to the same local layout. `--hn` and
+`--trending` ignore `cards.json` files older than two days, and `--ics` reads
+non-recurring events (`RRULE` is not expanded). If every configured source is
+empty, the script exits with status 1 so cron can fall back to another card.
+
 ### Join an existing Wi-Fi network
 
 Connect to the hotspot broadcast by your own frame, then run this one-time
