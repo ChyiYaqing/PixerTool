@@ -177,6 +177,8 @@ class _Transcript:
     cache_read_total: int = 0
     thread_id: str = ""
     parent_thread_id: str = ""
+    codex_record_ctx: bool = False
+    step_usage: dict[int, tuple[int, int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -187,6 +189,7 @@ class _ClaudeTracked:
     context_window: Optional[int] = None
     prompt_total: int = 0
     cache_read_total: int = 0
+    msg_usage: dict[str, tuple[int, int]] = field(default_factory=dict)
 
 
 def _nonneg_int(value: object) -> int:
@@ -354,6 +357,8 @@ def _read_transcript(
             tracked.context_tokens = None
             tracked.prompt_total = 0
             tracked.cache_read_total = 0
+            tracked.codex_record_ctx = False
+            tracked.step_usage.clear()
             fh.seek(tail_start)
             fh.readline()
             tracked.offset = fh.tell()
@@ -378,8 +383,12 @@ def _apply_claude_telemetry(tracked: _ClaudeTracked, entry: dict) -> None:
     if not isinstance(msg, dict):
         return
     model = msg.get("model")
-    if isinstance(model, str) and model.strip():
-        tracked.model = model.strip()
+    if isinstance(model, str):
+        cleaned_model = model.strip()
+        if cleaned_model.startswith("<"):
+            return
+        if cleaned_model:
+            tracked.model = cleaned_model
     usage = msg.get("usage")
     if isinstance(usage, dict):
         inp = _nonneg_int(usage.get("input_tokens"))
@@ -388,8 +397,15 @@ def _apply_claude_telemetry(tracked: _ClaudeTracked, entry: dict) -> None:
         turn_ctx = inp + cread + cwrite
         if turn_ctx > 0:
             tracked.context_tokens = turn_ctx
-            tracked.prompt_total += turn_ctx
-            tracked.cache_read_total += cread
+            msg_id = msg.get("id")
+            if isinstance(msg_id, str) and msg_id:
+                old_ctx, old_cread = tracked.msg_usage.get(msg_id, (0, 0))
+                tracked.prompt_total += turn_ctx - old_ctx
+                tracked.cache_read_total += cread - old_cread
+                tracked.msg_usage[msg_id] = (turn_ctx, cread)
+            else:
+                tracked.prompt_total += turn_ctx
+                tracked.cache_read_total += cread
 
 
 def _read_claude(tracked: _ClaudeTracked) -> None:
@@ -555,8 +571,15 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
         turn_ctx = inp + cread
         if turn_ctx > 0:
             tracked.context_tokens = turn_ctx
-            tracked.prompt_total += turn_ctx
-            tracked.cache_read_total += cread
+            step_idx = entry.get("step_index")
+            if isinstance(step_idx, int) and not isinstance(step_idx, bool):
+                old_ctx, old_cread = tracked.step_usage.get(step_idx, (0, 0))
+                tracked.prompt_total += turn_ctx - old_ctx
+                tracked.cache_read_total += cread - old_cread
+                tracked.step_usage[step_idx] = (turn_ctx, cread)
+            else:
+                tracked.prompt_total += turn_ctx
+                tracked.cache_read_total += cread
         tool_calls = entry.get("tool_calls")
         if isinstance(tool_calls, list) and tool_calls:
             if not tracked.project:
@@ -709,6 +732,14 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
         if isinstance(thread_id, str) and thread_id.strip():
             tracked.thread_id = thread_id.strip()
         parent_id = payload.get("parent_thread_id") or ""
+        if not parent_id:
+            source = payload.get("source")
+            if isinstance(source, dict):
+                subagent = source.get("subagent")
+                if isinstance(subagent, dict):
+                    spawn = subagent.get("thread_spawn")
+                    if isinstance(spawn, dict):
+                        parent_id = spawn.get("parent_thread_id") or ""
         if isinstance(parent_id, str) and parent_id.strip():
             tracked.parent_thread_id = parent_id.strip()
             tracked.ignored = True
@@ -722,6 +753,13 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
         model = payload.get("model")
         if isinstance(model, str) and model.strip():
             tracked.model = model.strip()
+        if entry_type == "token_usage_record":
+            usage = payload.get("usage")
+            if isinstance(usage, dict):
+                inp = _nonneg_int(usage.get("input_tokens"))
+                if inp > 0:
+                    tracked.context_tokens = inp
+                    tracked.codex_record_ctx = True
         return
 
     ptype = payload.get("type")
@@ -744,17 +782,22 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
                 if ctx_win > 0:
                     tracked.context_window = ctx_win
                 last = info.get("last_token_usage")
+                has_last_ctx = False
                 if isinstance(last, dict):
                     inp = _nonneg_int(last.get("input_tokens"))
                     if inp > 0:
                         tracked.context_tokens = inp
+                        has_last_ctx = True
                 tot = info.get("total_token_usage")
                 if isinstance(tot, dict):
                     tot_in = _nonneg_int(tot.get("input_tokens"))
                     tot_cached = _nonneg_int(tot.get("cached_input_tokens"))
                     if tot_in > 0:
+                        if not has_last_ctx and tot_in > tracked.prompt_total and not tracked.codex_record_ctx:
+                            tracked.context_tokens = None
                         tracked.prompt_total = tot_in
                         tracked.cache_read_total = min(tot_cached, tot_in)
+                tracked.codex_record_ctx = False
         elif ptype == "task_complete":
             tracked.state = "waiting"
             tracked.input_call_id = ""
@@ -1137,7 +1180,13 @@ def _draw_rows(draw, rows: tuple[Row, ...], start_y: int, row_h: int, width: int
                 anchor="mm",
             )
 
-        right_tag = f"{row.model} · {row.right}" if row.model else row.right
+        max_right_w = max(180, (width - MARGIN) - id_x - 320)
+        if row.model:
+            time_w = int(tag_font.getlength(f" · {row.right}"))
+            shown_model = clip(row.model, tag_font, max(0, max_right_w - time_w))
+            right_tag = f"{shown_model} · {row.right}" if shown_model else row.right
+        else:
+            right_tag = row.right
         right_fill = 0 if row.waiting else 80
         draw.text((width - MARGIN, line1_mid), right_tag, font=tag_font, fill=right_fill, anchor="rm")
         right_w = int(tag_font.getlength(right_tag)) + 28

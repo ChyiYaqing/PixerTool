@@ -237,6 +237,59 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 0.8, places=4)
         self.assertEqual(s.subagents, 2)
 
+        # Duplicate message.id blocks are deduplicated, and <synthetic> never clobbers model
+        dup_path = self._path("dedup")
+        write_jsonl(
+            dup_path,
+            claude_prompt("去重测试", minute=0),
+            {
+                "type": "assistant",
+                "isSidechain": False,
+                "message": {
+                    "id": "msg_1",
+                    "model": "claude-opus-5-5",
+                    "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                    "content": [{"type": "thinking", "thinking": "..."}],
+                },
+                "timestamp": iso(1),
+                "cwd": CWD,
+            },
+            {
+                "type": "assistant",
+                "isSidechain": False,
+                "message": {
+                    "id": "msg_1",
+                    "model": "claude-opus-5-5",
+                    "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                    "content": [{"type": "text", "text": "ok"}],
+                },
+                "timestamp": iso(1, 5),
+                "cwd": CWD,
+            },
+            {
+                "type": "assistant",
+                "isSidechain": False,
+                "message": {
+                    "id": "msg_2",
+                    "model": "claude-opus-5-5",
+                    "usage": {"input_tokens": 0, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0},
+                    "content": [{"type": "text", "text": "done"}],
+                },
+                "timestamp": iso(2),
+                "cwd": CWD,
+            },
+            {
+                "type": "assistant",
+                "isSidechain": False,
+                "message": {"id": "msg_err", "model": "<synthetic>", "usage": {"input_tokens": 0}, "content": []},
+                "timestamp": iso(2, 5),
+                "cwd": CWD,
+            },
+        )
+        dedup = {Path(x.key.split(":", 1)[1]).stem: x for x in ab.poll_claude(self.projects, self.known, datetime.now())}["dedup"]
+        self.assertEqual(dedup.metrics.model, "claude-opus-5-5")
+        self.assertAlmostEqual(dedup.metrics.cache_hit_rate or 0.0, 0.5, places=4)
+
         # Incremental second turn accumulates cache rate and updates latest context_tokens
         write_jsonl(
             session_path,
@@ -257,7 +310,10 @@ class ClaudeAdapterTests(unittest.TestCase):
             },
             claude_turn_end(minute=4),
         )
-        s = ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=15))[0]
+        s = {
+            Path(x.key.split(":", 1)[1]).stem: x
+            for x in ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=15))
+        }["telemetry"]
         self.assertEqual(s.metrics.context_tokens, 20000)
         self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 27500 / 30000, places=4)
 
@@ -502,6 +558,18 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(s.metrics.model, "gemini-4-neon-high")
         self.assertEqual(s.metrics.context_tokens, 20000)
         self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 27000 / 30000, places=4)
+
+        # Revised DONE for same step_index replaces prior usage instead of double-counting
+        rev = self._transcript("conv-rev")
+        write_jsonl(
+            rev,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": "修订", "created_at": iso(0)},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 1000, "cache_read_tokens": 2000, "created_at": iso(1)},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 1000, "cache_read_tokens": 4000, "content": "ok", "created_at": iso(2)},
+        )
+        rev_s = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, self.known, datetime.now())}["conv-rev"]
+        self.assertEqual(rev_s.metrics.context_tokens, 5000)
+        self.assertAlmostEqual(rev_s.metrics.cache_hit_rate or 0.0, 0.8, places=4)
 
         big = self._transcript("conv-metrics-big")
         write_jsonl(
@@ -789,6 +857,38 @@ class CodexAdapterTests(unittest.TestCase):
             self.assertEqual(s.metrics.context_window, 200000)
             self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 0.94, places=4)
             self.assertEqual(s.subagents, 2)
+
+        # Nested source.subagent.thread_spawn.parent_thread_id counts as child and is excluded
+        nested_child = self._path("n_child3")
+        write_jsonl(
+            nested_child,
+            {
+                "timestamp": iso(2),
+                "type": "session_meta",
+                "payload": {
+                    "id": "c-3",
+                    "cwd": CWD,
+                    "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent-42", "depth": 1}}},
+                },
+            },
+        )
+        # Advancing total_token_usage without last_token_usage clears stale context_tokens
+        write_jsonl(
+            parent_path,
+            {
+                "timestamp": iso(2, 10),
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 450000, "cached_input_tokens": 405000}},
+                },
+            },
+        )
+        sessions = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0].subagents, 3)
+        self.assertIsNone(sessions[0].metrics.context_tokens)
+        self.assertAlmostEqual(sessions[0].metrics.cache_hit_rate or 0.0, 0.9, places=4)
 
 
 class MonitorIntegrationTests(unittest.TestCase):
