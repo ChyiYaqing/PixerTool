@@ -317,6 +317,49 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertEqual(s.metrics.context_tokens, 20000)
         self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 27500 / 30000, places=4)
 
+    def test_transcript_extraction_and_failed_tool(self) -> None:
+        path = self._path("transcript")
+        write_jsonl(
+            path,
+            claude_prompt("修复排序逻辑", minute=0),
+            claude_tool_use("t1", "Read", {"file_path": f"{CWD}/examples/agent_board.py"}, minute=1),
+            claude_tool_result("t1", minute=1),
+            claude_tool_use("t2", "Bash", {"command": "python3 -m unittest"}, minute=2),
+            {
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "fail", "is_error": True}]},
+                "timestamp": iso(2, 10),
+                "cwd": CWD,
+            },
+            claude_reply("定位到 **排序** 问题，已修复。", minute=3),
+            claude_turn_end(minute=4),
+        )
+        sessions = ab.poll_claude(self.projects, self.known, datetime.now())
+        self.assertEqual(len(sessions), 1)
+        tr = sessions[0].transcript
+        self.assertEqual(
+            tr,
+            (
+                ab.TranscriptEntry(role="user", text="修复排序逻辑"),
+                ab.TranscriptEntry(role="tool", title="Read", text="examples/agent_board.py", failed=False),
+                ab.TranscriptEntry(role="tool", title="Bash", text="python3 -m unittest", failed=True),
+                ab.TranscriptEntry(role="assistant", text="定位到 排序 问题，已修复。"),
+            ),
+        )
+
+        # Capped at MAX_TRANSCRIPT keeping the most recent entries
+        capped_path = self._path("capped")
+        entries = [claude_prompt("批量工具", minute=0)]
+        for i in range(20):
+            entries.append(claude_tool_use(f"c{i}", "Bash", {"command": f"echo {i}"}, minute=1))
+            entries.append(claude_tool_result(f"c{i}", minute=1))
+        entries.append(claude_reply("全部完成", minute=2))
+        write_jsonl(capped_path, *entries)
+        capped = {Path(s.key.split(":", 1)[1]).stem: s for s in ab.poll_claude(self.projects, self.known, datetime.now())}["capped"]
+        self.assertEqual(len(capped.transcript), ab.MAX_TRANSCRIPT)
+        self.assertEqual(capped.transcript[-1], ab.TranscriptEntry(role="assistant", text="全部完成"))
+        self.assertEqual(capped.transcript[-2], ab.TranscriptEntry(role="tool", title="Bash", text="echo 19", failed=False))
+
 
 class AntigravityAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -605,6 +648,70 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(b.metrics.context_tokens, 10000)
         self.assertAlmostEqual(b.metrics.cache_hit_rate or 0.0, 0.9, places=4)
 
+    def test_transcript_extraction_error_and_revised_reply(self) -> None:
+        path = self._transcript("conv-tr")
+        write_jsonl(
+            path,
+            {
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "source": "USER",
+                "content": "ctx\n<USER_REQUEST>检查构建日志</USER_REQUEST>",
+                "created_at": iso(0),
+            },
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": "/work/PixerTool/examples/agent_board.py"}},
+                    {"name": "run_command", "args": {"CommandLine": "python3 -m unittest"}},
+                ],
+                "created_at": iso(1),
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "ERROR", "created_at": iso(1, 30)},
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "created_at": iso(1, 40)},
+            {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "初版回复", "created_at": iso(2)},
+            {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "修订后回复", "created_at": iso(2, 10)},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        self.assertEqual(
+            s.transcript,
+            (
+                ab.TranscriptEntry(role="user", text="检查构建日志"),
+                ab.TranscriptEntry(role="tool", title="read_file", text="agent_board.py", failed=True),
+                ab.TranscriptEntry(role="tool", title="run_command", text="python3 -m unittest", failed=False),
+                ab.TranscriptEntry(role="assistant", text="修订后回复"),
+            ),
+        )
+
+    def test_json_quoted_tool_args_unquoted_for_project_and_transcript(self) -> None:
+        path = self._transcript("conv-quoted")
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": "修参数引号", "created_at": iso(0)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": '"/Users/dev/github/PixerTool/examples/agent_board.py"'}},
+                    {"name": "run_command", "args": {"CommandLine": '"pytest -q"'}},
+                ],
+                "created_at": iso(1),
+            },
+        )
+        s = ab.poll_antigravity(self.brain, {}, datetime.now())[0]
+        self.assertEqual(s.project, "PixerTool")
+        self.assertEqual(
+            s.transcript,
+            (
+                ab.TranscriptEntry(role="user", text="修参数引号"),
+                ab.TranscriptEntry(role="tool", title="read_file", text="agent_board.py", failed=False),
+                ab.TranscriptEntry(role="tool", title="run_command", text="pytest -q", failed=False),
+            ),
+        )
+
 
 class CodexAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -727,6 +834,11 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c_bg", "input": "ls"},
             },
             {
+                "timestamp": iso(2, 15),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "后台正在核对日志"}]},
+            },
+            {
                 "timestamp": iso(2, 20),
                 "type": "event_msg",
                 "payload": {"type": "task_complete", "last_agent_message": "后台检查已完成"},
@@ -737,6 +849,8 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertTrue(s.needs_input)
         self.assertEqual(s.message, "采用哪种迁移方式？")
         self.assertEqual(s.updated, ab._local(iso(2)))
+        self.assertIn(ab.TranscriptEntry(role="assistant", text="后台正在核对日志"), s.transcript)
+        self.assertEqual(s.transcript[-1], ab.TranscriptEntry(role="assistant", text="后台检查已完成"))
 
         write_jsonl(
             path,
@@ -890,6 +1004,78 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertIsNone(sessions[0].metrics.context_tokens)
         self.assertAlmostEqual(sessions[0].metrics.cache_hit_rate or 0.0, 0.9, places=4)
 
+    def test_transcript_extraction_and_task_complete_dedup(self) -> None:
+        path = self._path("tr")
+        write_jsonl(
+            path,
+            {"timestamp": iso(0), "type": "session_meta", "payload": {"cwd": CWD}},
+            {
+                "timestamp": iso(0, 1),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md\nignore"}]},
+            },
+            {
+                "timestamp": iso(0, 2),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "帮我跑测试"}]},
+            },
+            {
+                "timestamp": iso(1),
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "c1",
+                    "arguments": json.dumps({"cmd": "pytest -q"}),
+                },
+            },
+            {
+                "timestamp": iso(2),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "测试全部通过"}]},
+            },
+            {
+                "timestamp": iso(2, 5),
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "last_agent_message": "测试全部通过"},
+            },
+        )
+        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        self.assertEqual(
+            s.transcript,
+            (
+                ab.TranscriptEntry(role="user", text="帮我跑测试"),
+                ab.TranscriptEntry(role="tool", title="exec_command", text="pytest -q"),
+                ab.TranscriptEntry(role="assistant", text="测试全部通过"),
+            ),
+        )
+
+        # Distinct last_agent_message is appended
+        write_jsonl(
+            path,
+            {
+                "timestamp": iso(3),
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "last_agent_message": "补充汇总完成"},
+            },
+        )
+        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        self.assertEqual(s.transcript[-1], ab.TranscriptEntry(role="assistant", text="补充汇总完成"))
+
+        # Assistant message without task_complete still advances updated timestamp
+        write_jsonl(
+            path,
+            {
+                "timestamp": iso(4),
+                "type": "response_item",
+                "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "最新进度同步"}]},
+            },
+        )
+        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        self.assertEqual(s.updated, ab._local(iso(4)))
+        self.assertEqual(s.message, "最新进度同步")
+        self.assertEqual(s.transcript[-1], ab.TranscriptEntry(role="assistant", text="最新进度同步"))
+
 
 class MonitorIntegrationTests(unittest.TestCase):
     def test_monitor_combines_all_three_adapters(self) -> None:
@@ -926,6 +1112,7 @@ class BoardLogicTests(unittest.TestCase):
         minute: int = 0,
         metrics: ab.SessionMetrics = ab.SessionMetrics(),
         subagents: int = 0,
+        transcript: tuple = (),
     ) -> ab.AgentSession:
         return ab.AgentSession(
             agent=agent,
@@ -939,6 +1126,7 @@ class BoardLogicTests(unittest.TestCase):
             updated=local_dt(minute),
             metrics=metrics,
             subagents=subagents,
+            transcript=transcript,
         )
 
     def test_formatting_helpers(self) -> None:
@@ -983,18 +1171,19 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(ab.format_short_wait(timedelta(minutes=3)), "已等 3m")
         self.assertEqual(ab.format_short_wait(timedelta(hours=1, minutes=5)), "已等 1h05m")
 
-    def test_pick_hero_prioritizes_needs_input_then_longest_wait(self) -> None:
+    def test_sort_sessions_and_pick_hero_newest_first(self) -> None:
         self.assertIsNone(ab.pick_hero([]))
-        working = [self._session("w1", state="running", tool="Bash"), self._session("w2", state="thinking")]
-        self.assertIsNone(ab.pick_hero(working))
+        self.assertEqual(ab.sort_sessions([]), [])
 
-        older_plain = self._session("a", state="waiting", needs_input=False, minute=1)
-        newer_ask = self._session("b", state="waiting", needs_input=True, minute=8)
-        older_ask = self._session("c", state="waiting", needs_input=True, minute=4)
+        old_wait = self._session("a", state="waiting", needs_input=True, minute=5)
+        mid_think = self._session("b", state="thinking", minute=10)
+        newest_run = self._session("c", state="running", tool="Bash", minute=15)
+        tie_run = self._session("d", state="running", tool="Read", minute=15)
 
-        self.assertEqual(ab.pick_hero([older_plain, newer_ask]), newer_ask)
-        self.assertEqual(ab.pick_hero([older_plain, newer_ask, older_ask]), older_ask)
-        self.assertEqual(ab.pick_hero([older_plain, self._session("z", state="waiting", minute=5)]), older_plain)
+        self.assertEqual([s.key for s in ab.sort_sessions([old_wait, newest_run, mid_think, tie_run])], ["d", "c", "b", "a"])
+        self.assertEqual(ab.pick_hero([old_wait, mid_think, newest_run]), newest_run)
+        self.assertEqual(ab.pick_hero([old_wait, mid_think]), mid_think)
+        self.assertEqual(ab.pick_hero([old_wait]), old_wait)
 
     def test_build_board_row_ordering_and_caps(self) -> None:
         now = local_dt(20)
@@ -1009,9 +1198,13 @@ class BoardLogicTests(unittest.TestCase):
             context_tokens=45_000,
             cache_hit_rate=0.88,
         )
+        run_tr = (
+            ab.TranscriptEntry(role="user", text="跑测试"),
+            ab.TranscriptEntry(role="tool", title="exec_command", text="pytest"),
+        )
         sessions = [
             self._session(
-                "hero",
+                "wait_mid",
                 agent="Claude Code",
                 state="waiting",
                 needs_input=True,
@@ -1031,8 +1224,18 @@ class BoardLogicTests(unittest.TestCase):
                 subagents=1,
             ),
             self._session("wait_new", agent="Antigravity", state="waiting", needs_input=False, message="请看", minute=15),
-            self._session("run_z", agent="Codex", project="Beta", state="running", tool="exec_command", minute=19),
-            self._session("run_a", agent="Antigravity", project="Alpha", state="thinking", minute=18),
+            self._session(
+                "run_newest",
+                agent="Codex",
+                project="Beta",
+                state="running",
+                tool="exec_command",
+                minute=19,
+                metrics=hero_metrics,
+                subagents=2,
+                transcript=run_tr,
+            ),
+            self._session("think_second", agent="Antigravity", project="Alpha", state="thinking", minute=18),
         ]
         board = ab.build_board(sessions, now)
         self.assertEqual(board.clock, "10:20")
@@ -1040,38 +1243,74 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(board.working_count, 2)
         self.assertIsNotNone(board.hero)
         assert board.hero is not None
-        self.assertEqual(board.hero.key, "hero")
-        self.assertEqual(board.hero.wait, "已等 10 分钟")
-        self.assertEqual(board.hero.extra_waiting, 2)
+        self.assertEqual(board.hero.key, "run_newest")
+        self.assertEqual(board.hero.state, "running")
+        self.assertEqual(board.hero.status, "运行 exec_command")
+        self.assertEqual(board.hero.wait, "更新于 10:19")
+        self.assertEqual(board.hero.extra_waiting, 3)
         self.assertEqual(board.hero.model, "claude-opus-5-5")
         self.assertEqual(board.hero.metrics_text, "ctx 182K (91%) · cache 94%")
         self.assertAlmostEqual(board.hero.context_ratio or 0.0, 0.91, places=4)
-        self.assertEqual(board.hero.subagents, 3)
-        self.assertEqual([r.key for r in board.rows], ["wait_old", "wait_new", "run_a", "run_z"])
-        self.assertTrue(board.rows[0].waiting)
-        self.assertEqual(board.rows[0].agent_kind, ab.AGENT_CODEX)
-        self.assertEqual(board.rows[0].model, "gpt-6.2-sol")
-        self.assertEqual(board.rows[0].metrics_text, "ctx 45K · cache 88%")
-        self.assertEqual(board.rows[0].subagents, 1)
-        self.assertEqual(board.rows[0].right, "已等 15m")
-        self.assertFalse(board.rows[2].waiting)
-        self.assertEqual(board.rows[2].agent_kind, ab.AGENT_ANTIGRAVITY)
-        self.assertEqual(board.rows[2].status, "思考中")
-        self.assertEqual(board.rows[3].status, "运行 exec_command")
+        self.assertEqual(board.hero.subagents, 2)
+        self.assertEqual(board.hero.transcript, run_tr)
 
-        # Caps: 5 with hero, 8 without hero
+        # Rows #2..#5 strictly preserve reverse chronological order
+        self.assertEqual([r.key for r in board.rows], ["think_second", "wait_new", "wait_mid", "wait_old"])
+        self.assertFalse(board.rows[0].waiting)
+        self.assertEqual(board.rows[0].agent_kind, ab.AGENT_ANTIGRAVITY)
+        self.assertEqual(board.rows[0].status, "思考中")
+        self.assertTrue(board.rows[1].waiting)
+        self.assertEqual(board.rows[1].status, "等你回复")
+        self.assertEqual(board.rows[1].right, "已等 5m")
+        self.assertEqual(board.rows[2].status, "需要确认")
+        self.assertEqual(board.rows[3].agent_kind, ab.AGENT_CODEX)
+        self.assertEqual(board.rows[3].model, "gpt-6.2-sol")
+        self.assertEqual(board.rows[3].metrics_text, "ctx 45K · cache 88%")
+        self.assertEqual(board.rows[3].subagents, 1)
+        self.assertEqual(board.rows[3].right, "已等 15m")
+
+        # When newest session is waiting, hero uses wait duration and excludes itself from extra_waiting
+        wait_hero_board = ab.build_board(
+            [
+                self._session("w_top", state="waiting", needs_input=True, minute=17),
+                self._session("w_old", state="waiting", needs_input=False, minute=12),
+                self._session("r_old", state="running", tool="Bash", minute=10),
+            ],
+            now,
+        )
+        assert wait_hero_board.hero is not None
+        self.assertEqual(wait_hero_board.hero.key, "w_top")
+        self.assertEqual(wait_hero_board.hero.state, "waiting")
+        self.assertEqual(wait_hero_board.hero.status, "需要确认")
+        self.assertEqual(wait_hero_board.hero.wait, "已等 3 分钟")
+        self.assertEqual(wait_hero_board.hero.extra_waiting, 1)
+        self.assertEqual([r.key for r in wait_hero_board.rows], ["w_old", "r_old"])
+
+        # Cap: MAX_ROWS_WITH_HERO (5) rows below expanded hero #1 regardless of state
         self.assertEqual(ab.MAX_ROWS_WITH_HERO, 5)
-        self.assertEqual(ab.MAX_ROWS_NO_HERO, 8)
-        many_working = [self._session(f"r{i:02d}", state="running", tool="Bash", minute=19) for i in range(15)]
-        self.assertEqual(len(ab.build_board(many_working, now).rows), ab.MAX_ROWS_NO_HERO)
-        with_hero = [self._session("h", state="waiting", minute=10)] + many_working
-        self.assertEqual(len(ab.build_board(with_hero, now).rows), ab.MAX_ROWS_WITH_HERO)
+        many_working = [self._session(f"r{i:02d}", state="running", tool="Bash", minute=i) for i in range(15)]
+        many_board = ab.build_board(many_working, now)
+        assert many_board.hero is not None
+        self.assertEqual(many_board.hero.key, "r14")
+        self.assertEqual([r.key for r in many_board.rows], ["r13", "r12", "r11", "r10", "r09"])
 
     def test_needs_clean_transitions(self) -> None:
         empty_1000 = ab.build_board([], local_dt(0))
         empty_1001 = ab.build_board([], local_dt(1))
         work_a = ab.build_board([self._session("w1", state="thinking", minute=1)], local_dt(2))
-        work_b = ab.build_board([self._session("w1", state="running", tool="Bash", minute=2)], local_dt(3))
+        work_b = ab.build_board(
+            [
+                self._session(
+                    "w1",
+                    state="running",
+                    tool="Bash",
+                    minute=2,
+                    transcript=(ab.TranscriptEntry(role="tool", title="Bash", text="pytest"),),
+                )
+            ],
+            local_dt(3),
+        )
+        w1_waiting = ab.build_board([self._session("w1", state="waiting", minute=3)], local_dt(4))
         hero_a_t1 = ab.build_board([self._session("h1", state="waiting", minute=1)], local_dt(3))
         hero_a_t2 = ab.build_board([self._session("h1", state="waiting", minute=1)], local_dt(4))
         hero_b = ab.build_board([self._session("h2", state="waiting", minute=1)], local_dt(4))
@@ -1080,6 +1319,8 @@ class BoardLogicTests(unittest.TestCase):
         self.assertFalse(ab.needs_clean(empty_1000, empty_1001))
         self.assertTrue(ab.needs_clean(empty_1001, work_a))
         self.assertFalse(ab.needs_clean(work_a, work_b))
+        self.assertTrue(ab.needs_clean(work_b, w1_waiting))
+        self.assertTrue(ab.needs_clean(w1_waiting, work_b))
         self.assertTrue(ab.needs_clean(work_b, hero_a_t1))
         self.assertFalse(ab.needs_clean(hero_a_t1, hero_a_t2))
         self.assertTrue(ab.needs_clean(hero_a_t2, hero_b))
@@ -1208,7 +1449,7 @@ class PreviewTests(unittest.TestCase):
                         extrema = image.getextrema()
                         self.assertLess(extrema[0], extrema[1])
 
-    def test_render_hero_with_progress_bar_and_all_pets(self) -> None:
+    def test_render_expanded_waiting_and_working_heroes(self) -> None:
         args = type("Args", (), {"font": None})()
         hero_metrics = ab.SessionMetrics(
             model="gpt-6.2-sol",
@@ -1216,7 +1457,7 @@ class PreviewTests(unittest.TestCase):
             context_window=200_000,
             cache_hit_rate=0.94,
         )
-        sessions = [
+        waiting_sessions = [
             ab.AgentSession(
                 agent=ab.AGENT_CODEX,
                 key="codex:hero",
@@ -1226,9 +1467,15 @@ class PreviewTests(unittest.TestCase):
                 needs_input=True,
                 tool="request_user_input",
                 message="确认合并 elink-ai 风格布局与像素宠物吗？",
-                updated=local_dt(5),
+                updated=local_dt(14),
                 metrics=hero_metrics,
                 subagents=2,
+                transcript=(
+                    ab.TranscriptEntry(role="user", text="升级 Agent 看板到按时间倒序"),
+                    ab.TranscriptEntry(role="tool", title="edit_file", text="agent_board.py"),
+                    ab.TranscriptEntry(role="tool", title="exec_command", text="python3 -m unittest"),
+                    ab.TranscriptEntry(role="tool", title="request_user_input", text="确认合并 elink-ai 风格布局与像素宠物吗？"),
+                ),
             ),
             ab.AgentSession(
                 agent=ab.AGENT_CLAUDE,
@@ -1239,7 +1486,7 @@ class PreviewTests(unittest.TestCase):
                 needs_input=False,
                 tool="",
                 message="26 项测试全部通过",
-                updated=local_dt(8),
+                updated=local_dt(12),
                 metrics=ab.SessionMetrics(model="claude-opus-5-5-20251101", context_tokens=64_000, cache_hit_rate=0.91),
                 subagents=1,
             ),
@@ -1252,18 +1499,60 @@ class PreviewTests(unittest.TestCase):
                 tool="run_command",
                 needs_input=False,
                 message="",
-                updated=local_dt(14),
+                updated=local_dt(8),
                 metrics=ab.SessionMetrics(model="gemini-4-neon-high", context_tokens=42_000, cache_hit_rate=0.85),
                 subagents=0,
             ),
         ]
-        board = ab.build_board(sessions, local_dt(15))
-        image = ab.render(args, board)
-        self.assertEqual(image.size, (1872, 1404))
-        self.assertEqual(image.mode, "L")
+        waiting_board = ab.build_board(waiting_sessions, local_dt(15))
+        waiting_img = ab.render(args, waiting_board)
+        self.assertEqual(waiting_img.size, (1872, 1404))
+        self.assertEqual(waiting_img.mode, "L")
+        # Waiting hero banner uses solid black (0)
+        self.assertEqual(waiting_img.getpixel((900, 160)), 0)
         # Progress bar region inside hero telemetry strip should contain black fill pixels
-        strip_crop = image.crop((1500, 250, 1780, 290))
-        self.assertEqual(strip_crop.getextrema()[0], 0)
+        self.assertEqual(waiting_img.crop((1500, 250, 1780, 290)).getextrema()[0], 0)
+
+        working_sessions = [
+            ab.AgentSession(
+                agent=ab.AGENT_CLAUDE,
+                key="claude:working_hero",
+                project="PixerTool",
+                title="重构 transcript 渲染",
+                state="running",
+                needs_input=False,
+                tool="Bash",
+                message="",
+                updated=local_dt(15),
+                metrics=ab.SessionMetrics(
+                    model="claude-opus-5-5-20251101",
+                    context_tokens=96_000,
+                    context_window=200_000,
+                    cache_hit_rate=0.89,
+                ),
+                subagents=1,
+                transcript=(
+                    ab.TranscriptEntry(role="user", text="重构 transcript 渲染并跑完整回归"),
+                    ab.TranscriptEntry(role="tool", title="Read", text="examples/agent_board.py"),
+                    ab.TranscriptEntry(role="tool", title="Edit", text="examples/agent_board.py"),
+                    ab.TranscriptEntry(role="tool", title="Bash", text="python3 -m unittest", failed=True),
+                    ab.TranscriptEntry(role="assistant", text="发现一个边界条件，修正后重跑单测。"),
+                    ab.TranscriptEntry(role="tool", title="Bash", text="python3 -m unittest -v tests/test_agent_board.py"),
+                ),
+            ),
+            waiting_sessions[0],
+            waiting_sessions[1],
+        ]
+        working_board = ab.build_board(working_sessions, local_dt(15))
+        assert working_board.hero is not None
+        self.assertEqual(working_board.hero.key, "claude:working_hero")
+        self.assertEqual(working_board.hero.extra_waiting, 2)
+        working_img = ab.render(args, working_board)
+        self.assertEqual(working_img.size, (1872, 1404))
+        # Working hero banner uses crisp dark slate (48)
+        self.assertEqual(working_img.getpixel((900, 160)), 48)
+        # Transcript body contains rendered dark pixels and leaves clean gap above badge
+        self.assertLess(working_img.crop((100, 320, 1700, 660)).getextrema()[0], 100)
 
 
 if __name__ == "__main__":

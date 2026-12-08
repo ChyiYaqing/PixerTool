@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Waiting-first dashboard for Claude Code, Antigravity, and Codex sessions.
+"""Recent-first dashboard for Claude Code, Antigravity, and Codex sessions.
 
     python3 examples/agent_board.py --host 10.1.7.102 --firmware partial
 
-The agent waiting for your reply takes the top half of the screen (who is waiting,
-for how long, and what it is asking). Remaining waiting and running sessions sit
-compactly below. Routine ticks redraw with partial refresh; layout switches clean.
+Sessions are sorted in reverse chronological order (most recently active first).
+Session #1 is always expanded in the top card with its recent transcript; sessions
+#2..#6 sit compactly below. Routine ticks redraw with partial refresh; layout or
+polarity switches clean.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ DEFAULT_ACTIVE = timedelta(minutes=15)
 TAIL = 2 << 20
 
 MAX_ROWS_WITH_HERO = 5
-MAX_ROWS_NO_HERO = 8
+MAX_TRANSCRIPT = 12
 MARGIN = 72
 
 AGENT_CLAUDE = "Claude Code"
@@ -91,6 +92,19 @@ _CONTAINER_DIRS = frozenset({"", "/", "Users", "home", "work", "github", "projec
 _CODEX_SKIP_PREFIXES = ("# AGENTS.md", "<user_action>", "<environment_context>")
 
 
+_ASK_TOOLS = frozenset(
+    {"AskUserQuestion", "ExitPlanMode", "ask_question", "request_user_input", "request_user_input_async"}
+)
+
+
+@dataclass(frozen=True)
+class TranscriptEntry:
+    role: str
+    title: str = ""
+    text: str = ""
+    failed: bool = False
+
+
 @dataclass(frozen=True)
 class SessionMetrics:
     model: str = ""
@@ -112,6 +126,7 @@ class AgentSession:
     updated: datetime
     metrics: SessionMetrics = SessionMetrics()
     subagents: int = 0
+    transcript: tuple[TranscriptEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -128,6 +143,9 @@ class Hero:
     metrics_text: str = ""
     context_ratio: Optional[float] = None
     subagents: int = 0
+    state: str = "waiting"
+    status: str = "等你回复"
+    transcript: tuple[TranscriptEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -169,7 +187,7 @@ class _Transcript:
     seen_any: bool = False
     input_call_id: str = ""
     async_question: str = ""
-    ag_pending: list[str] = field(default_factory=list)
+    ag_pending: list[tuple[str, Optional[TranscriptEntry]]] = field(default_factory=list)
     model: str = ""
     context_tokens: Optional[int] = None
     context_window: Optional[int] = None
@@ -179,6 +197,8 @@ class _Transcript:
     parent_thread_id: str = ""
     codex_record_ctx: bool = False
     step_usage: dict[int, tuple[int, int]] = field(default_factory=dict)
+    transcript: list[TranscriptEntry] = field(default_factory=list)
+    ag_last_reply_step: Optional[int] = None
 
 
 @dataclass
@@ -190,6 +210,73 @@ class _ClaudeTracked:
     prompt_total: int = 0
     cache_read_total: int = 0
     msg_usage: dict[str, tuple[int, int]] = field(default_factory=dict)
+
+
+def _append_transcript(items: list[TranscriptEntry], entry: TranscriptEntry) -> None:
+    items.append(entry)
+    if len(items) > MAX_TRANSCRIPT:
+        del items[:-MAX_TRANSCRIPT]
+
+
+def _unquote_str(value: str) -> str:
+    stripped = value.strip()
+    if len(stripped) >= 2 and stripped[0] == '"' and stripped[-1] == '"':
+        try:
+            decoded = json.loads(stripped)
+            if isinstance(decoded, str):
+                return decoded
+        except ValueError:
+            pass
+    return value
+
+
+def _summarize_tool_args(raw: object) -> str:
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return ""
+        try:
+            raw = json.loads(stripped)
+        except ValueError:
+            first_line = next((ln.strip() for ln in stripped.splitlines() if ln.strip()), "")
+            return _line(first_line)
+    if not isinstance(raw, dict):
+        return ""
+    for key in ("CommandLine", "command", "cmd"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            return _line(_unquote_str(val))
+    for key in ("Path", "path", "TargetFile", "SearchPath", "file_path"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            clean = _unquote_str(val).strip()
+            return _line(Path(clean).name or clean)
+    for key in ("question", "query", "Query", "pattern", "Pattern", "url", "Url", "Prompt", "prompt", "Description", "description", "Action"):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            return _line(_unquote_str(val))
+    for val in raw.values():
+        if isinstance(val, str) and val.strip() and len(val) <= 120:
+            return _line(_unquote_str(val))
+    return ""
+
+
+def _summarize_ag_call(call: dict) -> str:
+    args = call.get("args")
+    if call.get("name") == "ask_question":
+        q = _extract_question(args)
+        if q:
+            return _line(q)
+    return _summarize_tool_args(args)
+
+
+def _summarize_codex_call(payload: dict) -> str:
+    name = str(payload.get("name", ""))
+    if name in ("request_user_input", "request_user_input_async"):
+        q = _extract_question(payload.get("arguments")) or _extract_question(payload.get("input"))
+        if q:
+            return _line(q)
+    return _summarize_tool_args(payload.get("arguments")) or _summarize_tool_args(payload.get("input"))
 
 
 def _nonneg_int(value: object) -> int:
@@ -310,13 +397,13 @@ def _project_from_args(args: object) -> str:
     for key in ("Cwd", "cwd", "Directory", "directory"):
         val = args.get(key)
         if isinstance(val, str):
-            project = _project_from_path(val, is_dir=True)
+            project = _project_from_path(_unquote_str(val).strip(), is_dir=True)
             if project:
                 return project
     for key in ("Path", "path", "TargetFile", "SearchPath", "file_path"):
         val = args.get(key)
         if isinstance(val, str):
-            project = _project_from_path(val, is_dir=False)
+            project = _project_from_path(_unquote_str(val).strip(), is_dir=False)
             if project:
                 return project
     return ""
@@ -359,6 +446,8 @@ def _read_transcript(
             tracked.cache_read_total = 0
             tracked.codex_record_ctx = False
             tracked.step_usage.clear()
+            tracked.transcript.clear()
+            tracked.ag_last_reply_step = None
             fh.seek(tail_start)
             fh.readline()
             tracked.offset = fh.tell()
@@ -483,6 +572,23 @@ def _claude_to_agent(tracked: _ClaudeTracked, subagents: int = 0) -> AgentSessio
         message = _clean_text(last_text or last_prompt)
         tool = session.tool if session.state == "running" else ""
 
+    transcript_entries: list[TranscriptEntry] = []
+    for step in session.steps[-MAX_TRANSCRIPT:]:
+        if step.kind == "prompt":
+            cleaned = _clean_text(step.text)
+            if cleaned:
+                transcript_entries.append(TranscriptEntry(role="user", text=cleaned))
+        elif step.kind == "tool":
+            tool_name, _, summary = step.text.partition("  ")
+            if tool_name.strip():
+                transcript_entries.append(
+                    TranscriptEntry(role="tool", title=tool_name.strip(), text=_line(summary), failed=step.failed)
+                )
+        elif step.kind == "text":
+            cleaned = _clean_text(step.text)
+            if cleaned:
+                transcript_entries.append(TranscriptEntry(role="assistant", text=cleaned))
+
     return AgentSession(
         agent=AGENT_CLAUDE,
         key=f"claude:{session.path}",
@@ -501,6 +607,7 @@ def _claude_to_agent(tracked: _ClaudeTracked, subagents: int = 0) -> AgentSessio
             tracked.cache_read_total,
         ),
         subagents=subagents,
+        transcript=tuple(transcript_entries),
     )
 
 
@@ -556,6 +663,10 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
         prompt_text = match.group(1) if match else raw
         if not tracked.title and prompt_text.strip():
             tracked.title = _line(prompt_text)
+        cleaned_prompt = _clean_text(prompt_text)
+        if cleaned_prompt:
+            _append_transcript(tracked.transcript, TranscriptEntry(role="user", text=cleaned_prompt))
+            tracked.ag_last_reply_step = None
         tracked.state = "thinking"
         tracked.needs_input = False
         tracked.tool = ""
@@ -589,8 +700,17 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                         if project:
                             tracked.project = project
                             break
-            names = [str(call.get("name", "")) for call in tool_calls if isinstance(call, dict)]
-            tracked.ag_pending.extend(names)
+            names: list[str] = []
+            for call in tool_calls:
+                if isinstance(call, dict):
+                    call_name = str(call.get("name", ""))
+                    names.append(call_name)
+                    entry_obj: Optional[TranscriptEntry] = None
+                    if call_name:
+                        entry_obj = TranscriptEntry(role="tool", title=call_name, text=_summarize_ag_call(call))
+                        _append_transcript(tracked.transcript, entry_obj)
+                    tracked.ag_pending.append((call_name, entry_obj))
+            tracked.ag_last_reply_step = None
             ask_call = next(
                 (call for call in tool_calls if isinstance(call, dict) and call.get("name") == "ask_question"),
                 None,
@@ -615,6 +735,18 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
             msg = _clean_text(str(entry.get("content") or ""))
             if msg:
                 tracked.message = msg
+                step_idx = entry.get("step_index")
+                has_step = isinstance(step_idx, int) and not isinstance(step_idx, bool)
+                if (
+                    has_step
+                    and tracked.ag_last_reply_step == step_idx
+                    and tracked.transcript
+                    and tracked.transcript[-1].role == "assistant"
+                ):
+                    tracked.transcript[-1] = TranscriptEntry(role="assistant", text=msg)
+                else:
+                    _append_transcript(tracked.transcript, TranscriptEntry(role="assistant", text=msg))
+                    tracked.ag_last_reply_step = step_idx if has_step else None
             if at is not None:
                 tracked.updated = at
     elif entry_type == "GENERIC":
@@ -632,16 +764,35 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
             if at is not None:
                 tracked.updated = at
         elif status in ("DONE", "ERROR"):
-            if tracked.ag_pending:
-                tracked.ag_pending.pop(0)
-            if "ask_question" in tracked.ag_pending:
+            had_pending = bool(tracked.ag_pending)
+            popped_entry: Optional[TranscriptEntry] = None
+            if had_pending:
+                _, popped_entry = tracked.ag_pending.pop(0)
+            if status == "ERROR":
+                target_idx: Optional[int] = None
+                if popped_entry is not None:
+                    for idx, item in enumerate(tracked.transcript):
+                        if item is popped_entry:
+                            target_idx = idx
+                            break
+                elif not had_pending and tracked.transcript and tracked.transcript[-1].role == "tool":
+                    target_idx = len(tracked.transcript) - 1
+                if target_idx is not None:
+                    target = tracked.transcript[target_idx]
+                    tracked.transcript[target_idx] = TranscriptEntry(
+                        role=target.role,
+                        title=target.title,
+                        text=target.text,
+                        failed=True,
+                    )
+            if any(name == "ask_question" for name, _ in tracked.ag_pending):
                 tracked.state = "waiting"
                 tracked.needs_input = True
                 tracked.tool = "ask_question"
             elif tracked.ag_pending:
                 tracked.state = "running"
                 tracked.needs_input = False
-                tracked.tool = tracked.ag_pending[-1]
+                tracked.tool = tracked.ag_pending[-1][0]
                 if at is not None:
                     tracked.updated = at
             elif tracked.state == "running" or tracked.needs_input:
@@ -697,6 +848,7 @@ def poll_antigravity(
                     tracked.prompt_total,
                     tracked.cache_read_total,
                 ),
+                transcript=tuple(tracked.transcript),
             )
         )
     for stale in list(known):
@@ -801,6 +953,13 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
         elif ptype == "task_complete":
             tracked.state = "waiting"
             tracked.input_call_id = ""
+            msg = _clean_text(str(payload.get("last_agent_message") or ""))
+            if msg and not (
+                tracked.transcript
+                and tracked.transcript[-1].role == "assistant"
+                and tracked.transcript[-1].text == msg
+            ):
+                _append_transcript(tracked.transcript, TranscriptEntry(role="assistant", text=msg))
             if tracked.async_question:
                 tracked.needs_input = True
                 tracked.tool = "request_user_input_async"
@@ -808,7 +967,6 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
             else:
                 tracked.needs_input = False
                 tracked.tool = ""
-                msg = _clean_text(str(payload.get("last_agent_message") or ""))
                 if msg:
                     tracked.message = msg
                 if at is not None:
@@ -824,6 +982,11 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
     elif entry_type == "response_item":
         if ptype in ("function_call", "custom_tool_call"):
             name = str(payload.get("name", ""))
+            if name:
+                _append_transcript(
+                    tracked.transcript,
+                    TranscriptEntry(role="tool", title=name, text=_summarize_codex_call(payload)),
+                )
             if name in ("request_user_input", "request_user_input_async"):
                 tracked.state = "waiting"
                 tracked.needs_input = True
@@ -866,17 +1029,24 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
                 if text and not text.startswith(_CODEX_SKIP_PREFIXES):
                     if not tracked.title:
                         tracked.title = _line(text)
+                    cleaned_user = _clean_text(text)
+                    if cleaned_user:
+                        _append_transcript(tracked.transcript, TranscriptEntry(role="user", text=cleaned_user))
                     if tracked.async_question:
                         tracked.async_question = ""
                         tracked.needs_input = False
                         tracked.tool = ""
                         tracked.state = "thinking"
-                        if at is not None:
-                            tracked.updated = at
-            elif role == "assistant" and text and not tracked.async_question:
+                    if at is not None and not tracked.needs_input:
+                        tracked.updated = at
+            elif role == "assistant" and text:
                 cleaned = _clean_text(text)
                 if cleaned:
-                    tracked.message = cleaned
+                    _append_transcript(tracked.transcript, TranscriptEntry(role="assistant", text=cleaned))
+                    if not tracked.async_question:
+                        tracked.message = cleaned
+                        if at is not None and not tracked.needs_input:
+                            tracked.updated = at
 
 
 def poll_codex(
@@ -930,6 +1100,7 @@ def poll_codex(
                 tracked.cache_read_total,
             ),
             subagents=child_counts.get(tracked.thread_id, 0) if tracked.thread_id else 0,
+            transcript=tuple(tracked.transcript),
         )
         for tracked in candidates
     ]
@@ -1006,22 +1177,30 @@ def format_short_wait(delta: timedelta) -> str:
     return f"已等 {hours}h{rem:02d}m"
 
 
+def _status_for(session: AgentSession) -> str:
+    if session.state == "waiting":
+        return "需要确认" if session.needs_input else "等你回复"
+    return f"运行 {session.tool}" if session.state == "running" and session.tool else "思考中"
+
+
+def sort_sessions(sessions: list[AgentSession]) -> list[AgentSession]:
+    """Sort all active sessions in reverse chronological order (most recently active first)."""
+    return sorted(sessions, key=lambda session: (session.updated, session.key), reverse=True)
+
+
 def pick_hero(sessions: list[AgentSession]) -> Optional[AgentSession]:
-    """Pick the highest-priority waiting session: needs_input first, then longest wait."""
-    waiting = [session for session in sessions if session.state == "waiting"]
-    if not waiting:
-        return None
-    return min(waiting, key=lambda session: (not session.needs_input, session.updated, session.key))
+    """Pick the most recently active session to expand in the top card."""
+    ordered = sort_sessions(sessions)
+    return ordered[0] if ordered else None
 
 
 def _row_for(session: AgentSession, now: datetime) -> Row:
     is_waiting = session.state == "waiting"
+    status = _status_for(session)
     if is_waiting:
-        status = "需要确认" if session.needs_input else "等你回复"
         summary = _line(session.message or session.title)
         right = format_short_wait(now - session.updated)
     else:
-        status = f"运行 {session.tool}" if session.state == "running" and session.tool else "思考中"
         summary = _line(session.title or session.message)
         right = f"{session.updated:%H:%M}"
     return Row(
@@ -1041,52 +1220,64 @@ def _row_for(session: AgentSession, now: datetime) -> Row:
 
 def build_board(sessions: list[AgentSession], now: datetime) -> Board:
     """Build the immutable screen state for the current poll."""
-    waiting = [session for session in sessions if session.state == "waiting"]
-    working = [session for session in sessions if session.state != "waiting"]
-    hero_session = pick_hero(sessions)
+    ordered = sort_sessions(sessions)
+    waiting_count = sum(1 for session in ordered if session.state == "waiting")
+    working_count = len(ordered) - waiting_count
 
-    hero: Optional[Hero] = None
-    if hero_session is not None:
-        hero = Hero(
-            key=hero_session.key,
-            agent=hero_session.agent,
-            project=hero_session.project,
-            title=hero_session.title,
-            wait=format_wait(now - hero_session.updated),
-            message=hero_session.message,
-            needs_input=hero_session.needs_input,
-            extra_waiting=max(0, len(waiting) - 1),
-            model=short_model(hero_session.metrics.model),
-            metrics_text=format_metrics(hero_session.metrics),
-            context_ratio=context_ratio(hero_session.metrics),
-            subagents=hero_session.subagents,
+    if not ordered:
+        return Board(
+            clock=f"{now:%H:%M}",
+            waiting_count=0,
+            working_count=0,
+            hero=None,
+            rows=(),
         )
 
-    other_waiting = sorted(
-        (session for session in waiting if session is not hero_session),
-        key=lambda session: (not session.needs_input, session.updated, session.key),
+    hero_session = ordered[0]
+    others = ordered[1:]
+    hero = Hero(
+        key=hero_session.key,
+        agent=hero_session.agent,
+        project=hero_session.project,
+        title=hero_session.title,
+        wait=(
+            format_wait(now - hero_session.updated)
+            if hero_session.state == "waiting"
+            else f"更新于 {hero_session.updated:%H:%M}"
+        ),
+        message=hero_session.message,
+        needs_input=hero_session.needs_input,
+        extra_waiting=sum(1 for session in others if session.state == "waiting"),
+        model=short_model(hero_session.metrics.model),
+        metrics_text=format_metrics(hero_session.metrics),
+        context_ratio=context_ratio(hero_session.metrics),
+        subagents=hero_session.subagents,
+        state=hero_session.state,
+        status=_status_for(hero_session),
+        transcript=hero_session.transcript,
     )
-    other_working = sorted(working, key=lambda session: (session.agent, session.project, session.key))
-    limit = MAX_ROWS_WITH_HERO if hero is not None else MAX_ROWS_NO_HERO
-    rows = tuple(_row_for(session, now) for session in (other_waiting + other_working)[:limit])
+    rows = tuple(_row_for(session, now) for session in others[:MAX_ROWS_WITH_HERO])
 
     return Board(
         clock=f"{now:%H:%M}",
-        waiting_count=len(waiting),
-        working_count=len(working),
+        waiting_count=waiting_count,
+        working_count=working_count,
         hero=hero,
         rows=rows,
     )
 
 
 def needs_clean(prev: Optional[Board], curr: Board) -> bool:
-    """Full GC16 clean refresh on first frame or layout/hero switch; partial refresh otherwise."""
+    """Full GC16 clean refresh on first frame, layout/hero switch, or banner polarity change."""
     if prev is None:
         return True
     if (prev.hero is None) != (curr.hero is None):
         return True
-    if prev.hero is not None and curr.hero is not None and prev.hero.key != curr.hero.key:
-        return True
+    if prev.hero is not None and curr.hero is not None:
+        if prev.hero.key != curr.hero.key:
+            return True
+        if (prev.hero.state == "waiting") != (curr.hero.state == "waiting"):
+            return True
     prev_empty = (prev.waiting_count + prev.working_count) == 0
     curr_empty = (curr.waiting_count + curr.working_count) == 0
     return prev_empty != curr_empty
@@ -1227,9 +1418,121 @@ def _draw_rows(draw, rows: tuple[Row, ...], start_y: int, row_h: int, width: int
             draw.line((MARGIN, y + row_h - 1, width - MARGIN, y + row_h - 1), fill=220, width=1)
 
 
+@dataclass(frozen=True)
+class _TranscriptBlock:
+    kind: str
+    height: int
+    gap: int
+    lines: tuple[str, ...] = ()
+    title: str = ""
+    args: str = ""
+    failed: bool = False
+    font_size: int = 34
+    line_h: int = 44
+    fill: int = 0
+
+
+def _draw_hero_transcript(draw, hero: Hero, x: int, top: int, bottom: int, width: int, get_font) -> None:
+    from pixer.draw import clip, wrap
+
+    entries = list(hero.transcript)
+    if hero.needs_input and hero.message:
+        if entries and entries[-1].role == "tool" and entries[-1].title in _ASK_TOOLS:
+            entries[-1] = TranscriptEntry(role="assistant", text=hero.message)
+        elif not (entries and entries[-1].role == "assistant" and entries[-1].text == hero.message):
+            entries.append(TranscriptEntry(role="assistant", text=hero.message))
+
+    if not entries:
+        fallback_msg = hero.message or ("等待你的下一步指令" if hero.state == "waiting" else "正在处理任务…")
+        if hero.title and hero.title != fallback_msg:
+            entries.append(TranscriptEntry(role="user", text=hero.title))
+        entries.append(TranscriptEntry(role="assistant", text=fallback_msg))
+
+    latest_asst_idx = next(
+        (i for i in range(len(entries) - 1, -1, -1) if entries[i].role == "assistant"),
+        None,
+    )
+
+    def make_block(idx: int, entry: TranscriptEntry, max_h: Optional[int] = None) -> _TranscriptBlock:
+        if entry.role == "user":
+            fsize, lh, fill, gap = 34, 44, 64, 8
+            max_l = 2
+            if max_h is not None:
+                max_l = min(max_l, max(1, max_h // lh))
+            lines = tuple(wrap(f"You: {entry.text}", get_font(fsize), width, max_lines=max_l))
+            return _TranscriptBlock("user", len(lines) * lh, gap, lines=lines, font_size=fsize, line_h=lh, fill=fill)
+        if entry.role == "tool":
+            return _TranscriptBlock(
+                "tool",
+                40,
+                6,
+                title=entry.title,
+                args=entry.text,
+                failed=entry.failed,
+                font_size=32,
+                line_h=40,
+            )
+        if idx == latest_asst_idx:
+            fsize, lh, fill, gap = 40, 52, 0, 10
+            max_l = 4 if (idx == len(entries) - 1 and hero.state == "waiting") else 3
+        else:
+            fsize, lh, fill, gap = 34, 44, 48, 8
+            max_l = 2
+        if max_h is not None:
+            max_l = min(max_l, max(1, max_h // lh))
+        lines = tuple(wrap(entry.text, get_font(fsize), width, max_lines=max_l))
+        return _TranscriptBlock("assistant", len(lines) * lh, gap, lines=lines, font_size=fsize, line_h=lh, fill=fill)
+
+    avail_h = max(40, bottom - top)
+    chosen: list[_TranscriptBlock] = []
+    used_h = 0
+    for idx in range(len(entries) - 1, -1, -1):
+        if idx == len(entries) - 1:
+            blk = make_block(idx, entries[idx], max_h=avail_h)
+            chosen.append(blk)
+            used_h = blk.height
+        else:
+            blk = make_block(idx, entries[idx])
+            needed = blk.height + blk.gap
+            if used_h + needed <= avail_h:
+                chosen.append(blk)
+                used_h += needed
+            else:
+                break
+    chosen.reverse()
+
+    if not any(blk.kind == "user" for blk in chosen) and hero.title and hero.title != hero.message:
+        hdr_line = clip(f"You: {hero.title}", get_font(34), width)
+        hdr_blk = _TranscriptBlock("user", 44, 8, lines=(hdr_line,), font_size=34, line_h=44, fill=80)
+        if used_h + hdr_blk.height + hdr_blk.gap <= avail_h:
+            chosen.insert(0, hdr_blk)
+
+    cur_y = top
+    for blk in chosen:
+        if blk.kind == "tool":
+            tool_font = get_font(blk.font_size)
+            prefix = "× " if blk.failed else "→ "
+            head = f"{prefix}{blk.title}" if blk.title else prefix.strip()
+            shown_head = clip(head, tool_font, width)
+            draw.text((x, cur_y), shown_head, font=tool_font, fill=0)
+            if blk.args and shown_head:
+                head_w = int(tool_font.getlength(shown_head))
+                rest_x = x + head_w + 14
+                rest_w = (x + width) - rest_x
+                if rest_w > 40:
+                    draw.text((rest_x, cur_y), clip(blk.args, tool_font, rest_w), font=tool_font, fill=80)
+            cur_y += blk.height + blk.gap
+        else:
+            block_font = get_font(blk.font_size)
+            for line in blk.lines:
+                draw.text((x, cur_y), line, font=block_font, fill=blk.fill)
+                cur_y += blk.line_h
+            cur_y += blk.gap
+
+
 def render(args, board: Board):
     import common  # noqa: F401
-    from pixer.draw import SIZE, canvas, clip, font, wrap
+    from pixer.draw import SIZE, canvas, clip, font
 
     image, draw = canvas()
     width, height = SIZE
@@ -1264,7 +1567,7 @@ def render(args, board: Board):
     draw.text((live_x0 - 26, header_mid), summary_text, font=get_font(34), fill=64, anchor="rm")
     draw.line((MARGIN, 128, width - MARGIN, 128), fill=0, width=4)
 
-    if total == 0:
+    if total == 0 or board.hero is None:
         pet_cell = 4
         pet_w = 14 * pet_cell
         pet_gap = 40
@@ -1284,114 +1587,94 @@ def render(args, board: Board):
 
     card_x0 = MARGIN
     card_x1 = width - MARGIN - 6
-    if board.hero is not None:
-        hero = board.hero
-        card_y0, card_y1 = 148, 742
-        draw.rounded_rectangle((card_x0 + 6, card_y0 + 6, card_x1 + 6, card_y1 + 6), radius=18, fill=0)
-        draw.rounded_rectangle((card_x0, card_y0, card_x1, card_y1), radius=18, fill=255, outline=0, width=3)
+    hero = board.hero
+    card_y0, card_y1 = 148, 742
+    draw.rounded_rectangle((card_x0 + 6, card_y0 + 6, card_x1 + 6, card_y1 + 6), radius=18, fill=0)
+    draw.rounded_rectangle((card_x0, card_y0, card_x1, card_y1), radius=18, fill=255, outline=0, width=3)
 
-        header_y1 = 240
-        draw.rounded_rectangle((card_x0, card_y0, card_x1, header_y1), radius=18, fill=0)
-        draw.rectangle((card_x0, header_y1 - 18, card_x1, header_y1), fill=0)
+    header_y1 = 240
+    banner_fill = 0 if hero.state == "waiting" else 48
+    draw.rounded_rectangle((card_x0, card_y0, card_x1, header_y1), radius=18, fill=banner_fill)
+    draw.rectangle((card_x0, header_y1 - 18, card_x1, header_y1), fill=banner_fill)
 
-        banner_mid = (card_y0 + header_y1) // 2
-        _draw_pet(draw, hero.agent, card_x0 + 26, banner_mid - 20, cell=4, body_fill=255, eye_fill=0)
+    banner_mid = (card_y0 + header_y1) // 2
+    _draw_pet(draw, hero.agent, card_x0 + 26, banner_mid - 20, cell=4, body_fill=255, eye_fill=banner_fill)
 
-        banner_font = get_font(42)
-        draw.text((card_x1 - 28, banner_mid), hero.wait, font=banner_font, fill=255, anchor="rm")
-        wait_w = int(banner_font.getlength(hero.wait))
-        tag = "需要确认" if hero.needs_input else "等你回复"
-        banner_parts = [tag, hero.agent] + ([hero.project] if hero.project else [])
-        banner_x = card_x0 + 26 + 56 + 22
-        banner_avail = (card_x1 - 28 - wait_w - 28) - banner_x
-        draw.text(
-            (banner_x, banner_mid),
-            clip("  ·  ".join(banner_parts), banner_font, banner_avail),
-            font=banner_font,
-            fill=255,
-            anchor="lm",
-        )
+    banner_font = get_font(42)
+    draw.text((card_x1 - 28, banner_mid), hero.wait, font=banner_font, fill=255, anchor="rm")
+    wait_w = int(banner_font.getlength(hero.wait))
+    banner_parts = [hero.status, hero.agent] + ([hero.project] if hero.project else [])
+    banner_x = card_x0 + 26 + 56 + 22
+    banner_avail = (card_x1 - 28 - wait_w - 28) - banner_x
+    draw.text(
+        (banner_x, banner_mid),
+        clip("  ·  ".join(banner_parts), banner_font, banner_avail),
+        font=banner_font,
+        fill=255,
+        anchor="lm",
+    )
 
-        telemetry_parts: list[str] = []
-        if hero.model:
-            telemetry_parts.append(hero.model)
-        if hero.metrics_text:
-            telemetry_parts.append(hero.metrics_text)
-        if hero.subagents > 0:
-            telemetry_parts.append(f"→ {hero.subagents} 个子任务")
+    telemetry_parts: list[str] = []
+    if hero.model:
+        telemetry_parts.append(hero.model)
+    if hero.metrics_text:
+        telemetry_parts.append(hero.metrics_text)
+    if hero.subagents > 0:
+        telemetry_parts.append(f"→ {hero.subagents} 个子任务")
 
-        if telemetry_parts or hero.context_ratio is not None:
-            strip_y1 = 300
-            strip_mid = (header_y1 + strip_y1) // 2
-            draw.rectangle((card_x0 + 3, header_y1, card_x1 - 3, strip_y1), fill=244)
-            draw.line((card_x0 + 3, strip_y1, card_x1 - 3, strip_y1), fill=210, width=1)
+    if telemetry_parts or hero.context_ratio is not None:
+        strip_y1 = 300
+        strip_mid = (header_y1 + strip_y1) // 2
+        draw.rectangle((card_x0 + 3, header_y1, card_x1 - 3, strip_y1), fill=244)
+        draw.line((card_x0 + 3, strip_y1, card_x1 - 3, strip_y1), fill=210, width=1)
 
-            right_limit = card_x1 - 28
-            if hero.context_ratio is not None:
-                bar_w, bar_h = 200, 16
-                bar_x1 = card_x1 - 28
-                bar_x0 = bar_x1 - bar_w
-                bar_y0 = strip_mid - bar_h // 2
-                bar_y1 = bar_y0 + bar_h
-                draw.rectangle((bar_x0, bar_y0, bar_x1, bar_y1), fill=255, outline=0, width=2)
-                ratio = min(1.0, max(0.0, hero.context_ratio))
-                fill_w = round((bar_w - 6) * ratio)
-                if fill_w > 0:
-                    draw.rectangle((bar_x0 + 3, bar_y0 + 3, bar_x0 + 3 + fill_w - 1, bar_y1 - 3), fill=0)
-                right_limit = bar_x0 - 24
+        right_limit = card_x1 - 28
+        if hero.context_ratio is not None:
+            bar_w, bar_h = 200, 16
+            bar_x1 = card_x1 - 28
+            bar_x0 = bar_x1 - bar_w
+            bar_y0 = strip_mid - bar_h // 2
+            bar_y1 = bar_y0 + bar_h
+            draw.rectangle((bar_x0, bar_y0, bar_x1, bar_y1), fill=255, outline=0, width=2)
+            ratio = min(1.0, max(0.0, hero.context_ratio))
+            fill_w = round((bar_w - 6) * ratio)
+            if fill_w > 0:
+                draw.rectangle((bar_x0 + 3, bar_y0 + 3, bar_x0 + 3 + fill_w - 1, bar_y1 - 3), fill=0)
+            right_limit = bar_x0 - 24
 
-            if telemetry_parts:
-                telemetry_font = get_font(30)
-                telemetry_avail = right_limit - (card_x0 + 30)
-                draw.text(
-                    (card_x0 + 30, strip_mid),
-                    clip("  ·  ".join(telemetry_parts), telemetry_font, telemetry_avail),
-                    font=telemetry_font,
-                    fill=48,
-                    anchor="lm",
-                )
-            y = 318
-        else:
-            y = 264
+        if telemetry_parts:
+            telemetry_font = get_font(30)
+            telemetry_avail = right_limit - (card_x0 + 30)
+            draw.text(
+                (card_x0 + 30, strip_mid),
+                clip("  ·  ".join(telemetry_parts), telemetry_font, telemetry_avail),
+                font=telemetry_font,
+                fill=48,
+                anchor="lm",
+            )
+        content_top = 316
+    else:
+        content_top = 262
 
-        body_x = card_x0 + 30
-        body_w = (card_x1 - 30) - body_x
-        body_text = hero.message or "等待你的下一步指令"
-        if hero.title and hero.title != body_text:
-            sub_font = get_font(34)
-            draw.text((body_x, y), clip(f"You: {hero.title}", sub_font, body_w), font=sub_font, fill=80)
-            y += 50
+    body_x = card_x0 + 30
+    body_w = (card_x1 - 30) - body_x
+    body_bottom = 664 if hero.extra_waiting > 0 else 726
+    _draw_hero_transcript(draw, hero, body_x, content_top, body_bottom, body_w, get_font)
 
-        body_font = get_font(48)
-        line_h = 62
-        body_bottom = 668 if hero.extra_waiting > 0 else 724
-        max_lines = max(1, (body_bottom - y) // line_h)
-        for idx, line in enumerate(wrap(body_text, body_font, body_w, max_lines=max_lines)):
-            draw.text((body_x, y + idx * line_h), line, font=body_font, fill=0)
+    if hero.extra_waiting > 0:
+        badge_font = get_font(30)
+        badge = f"另有 {hero.extra_waiting} 个会话正在等你回复"
+        badge_w = int(badge_font.getlength(badge)) + 36
+        draw.rounded_rectangle((body_x, 676, body_x + badge_w, 724), radius=10, outline=0, width=2, fill=255)
+        draw.text((body_x + 18, 700), badge, font=badge_font, fill=0, anchor="lm")
 
-        if hero.extra_waiting > 0:
-            badge_font = get_font(30)
-            badge = f"另有 {hero.extra_waiting} 个会话正在等你回复"
-            badge_w = int(badge_font.getlength(badge)) + 36
-            draw.rounded_rectangle((body_x, 676, body_x + badge_w, 724), radius=10, outline=0, width=2, fill=255)
-            draw.text((body_x + 18, 700), badge, font=badge_font, fill=0, anchor="lm")
+    draw.rounded_rectangle((card_x0, card_y0, card_x1, card_y1), radius=18, outline=0, width=3)
 
-        draw.rounded_rectangle((card_x0, card_y0, card_x1, card_y1), radius=18, outline=0, width=3)
-
-        draw.text((MARGIN, 768), "其他会话", font=get_font(32), fill=96)
-        if board.rows:
-            _draw_rows(draw, board.rows, 818, 108, width, get_font)
-        else:
-            draw.text((MARGIN, 826), "没有其他活跃会话", font=get_font(34), fill=128)
-        return image
-
-    draw.rounded_rectangle((card_x0 + 6, 154, card_x1 + 6, 324), radius=18, fill=0)
-    draw.rounded_rectangle((card_x0, 148, card_x1, 318), radius=18, fill=255, outline=0, width=3)
-    card_mid_x = (card_x0 + card_x1) // 2
-    draw.text((card_mid_x, 212), "暂无需要回复的 Agent", font=get_font(48), fill=48, anchor="mm")
-    draw.text((card_mid_x, 274), f"{board.working_count} 个正在后台工作", font=get_font(34), fill=96, anchor="mm")
-    draw.text((MARGIN, 348), "进行中的会话", font=get_font(32), fill=96)
-    _draw_rows(draw, board.rows, 400, 114, width, get_font)
+    draw.text((MARGIN, 768), "其他会话", font=get_font(32), fill=96)
+    if board.rows:
+        _draw_rows(draw, board.rows, 818, 108, width, get_font)
+    else:
+        draw.text((MARGIN, 826), "没有其他活跃会话", font=get_font(34), fill=128)
     return image
 
 
