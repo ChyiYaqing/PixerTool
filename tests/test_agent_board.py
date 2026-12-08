@@ -1185,9 +1185,14 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(ab.format_short_wait(timedelta(minutes=3)), "已等 3m")
         self.assertEqual(ab.format_short_wait(timedelta(hours=1, minutes=5)), "已等 1h05m")
 
-    def test_sort_sessions_and_layout_rects(self) -> None:
+        self.assertEqual(ab.format_age(timedelta(seconds=-5)), "now")
+        self.assertEqual(ab.format_age(timedelta(seconds=59)), "now")
+        self.assertEqual(ab.format_age(timedelta(minutes=7)), "7m")
+        self.assertEqual(ab.format_age(timedelta(hours=2)), "2h")
+        self.assertEqual(ab.format_age(timedelta(hours=1, minutes=5)), "1h05m")
+
+    def test_sort_sessions_and_preview_selection(self) -> None:
         self.assertEqual(ab.sort_sessions([]), [])
-        self.assertEqual(ab.layout_rects(0, 40, 102, 1827, 1376), [])
 
         old_wait = self._session("a", state="waiting", needs_input=True, minute=5)
         mid_think = self._session("b", state="thinking", minute=10)
@@ -1195,20 +1200,32 @@ class BoardLogicTests(unittest.TestCase):
         tie_run = self._session("d", state="running", tool="Read", minute=15)
         self.assertEqual([s.key for s in ab.sort_sessions([old_wait, newest_run, mid_think, tie_run])], ["d", "c", "b", "a"])
 
-        for count in range(1, 4):
-            rects = ab.layout_rects(count, 44, 110, 1823, 1376, gap=18)
-            self.assertEqual(len(rects), count)
-            for x0, y0, x1, y1 in rects:
-                self.assertEqual((x0, x1), (44, 1823))
-                self.assertGreaterEqual(y0, 110)
-                self.assertLessEqual(y1, 1376)
-                self.assertGreater(y1 - y0, 360)
-            self.assertEqual(rects[0][1], 110)
-            self.assertEqual(rects[-1][3], 1376)
-            for i in range(len(rects) - 1):
-                self.assertEqual(rects[i + 1][1] - rects[i][3], 18)
+        # Preview prefers explicit needs_input question, then newest user/assistant transcript entry
+        ask = self._session("ask", state="waiting", needs_input=True, message="要继续部署吗？", minute=10)
+        self.assertEqual(ab._preview_for(ask), "要继续部署吗？")
+        user_latest = self._session(
+            "u",
+            state="thinking",
+            minute=11,
+            transcript=(
+                ab.TranscriptEntry(role="assistant", text="旧回复"),
+                ab.TranscriptEntry(role="user", text="先修第 0 步"),
+                ab.TranscriptEntry(role="tool", title="Bash", text="pytest"),
+            ),
+        )
+        self.assertEqual(ab._preview_for(user_latest), "You: 先修第 0 步")
+        asst_latest = self._session(
+            "asst",
+            state="waiting",
+            minute=12,
+            transcript=(
+                ab.TranscriptEntry(role="user", text="先修第 0 步"),
+                ab.TranscriptEntry(role="assistant", text="全部测试已通过。"),
+            ),
+        )
+        self.assertEqual(ab._preview_for(asst_latest), "全部测试已通过。")
 
-    def test_build_board_cards_ordering_and_overflow(self) -> None:
+    def test_build_board_sessions_ordering_and_cap(self) -> None:
         now = local_dt(20)
         hero_metrics = ab.SessionMetrics(
             model="claude-opus-5-5-20251101",
@@ -1253,7 +1270,7 @@ class BoardLogicTests(unittest.TestCase):
                 project="Beta",
                 state="running",
                 tool="exec_command",
-                minute=19,
+                minute=20,
                 metrics=hero_metrics,
                 subagents=2,
                 transcript=run_tr,
@@ -1264,32 +1281,32 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(board.clock, "10:20")
         self.assertEqual(board.waiting_count, 3)
         self.assertEqual(board.working_count, 2)
-        self.assertEqual([c.key for c in board.cards], ["run_newest", "think_second", "wait_new"])
-        self.assertEqual([o.key for o in board.overflow], ["wait_mid", "wait_old"])
+        self.assertEqual(board.last_active, "now")
+        self.assertEqual([c.key for c in board.cards], ["run_newest", "think_second", "wait_new", "wait_mid", "wait_old"])
 
         c0 = board.cards[0]
         self.assertEqual(c0.state, "running")
         self.assertEqual(c0.status, "运行 exec_command")
-        self.assertEqual(c0.time_label, "10:19")
+        self.assertEqual(c0.time_label, "now")
+        self.assertEqual(c0.preview, "You: 跑测试")
         self.assertEqual(c0.model, "claude-opus-5-5")
         self.assertEqual(c0.metrics_text, "ctx 182K (91%) · cache 94%")
         self.assertAlmostEqual(c0.context_ratio or 0.0, 0.91, places=4)
         self.assertEqual(c0.subagents, 2)
-        self.assertEqual(c0.transcript, run_tr)
 
         self.assertEqual(board.cards[1].status, "思考中")
         self.assertEqual(board.cards[2].status, "等你回复")
-        self.assertEqual(board.cards[2].time_label, "已等 5m")
-        self.assertEqual(board.overflow[0].status, "需要确认")
-        self.assertEqual(board.overflow[0].summary, "确认？")
-        self.assertEqual(board.overflow[1].right, "已等 15m")
+        self.assertEqual(board.cards[2].time_label, "5m")
+        self.assertEqual(board.cards[3].status, "需要确认")
+        self.assertEqual(board.cards[3].preview, "确认？")
+        self.assertEqual(board.cards[4].time_label, "15m")
 
-        # Cap: MAX_CARDS (3) big full-width cards, remaining sessions placed in overflow
-        self.assertEqual(ab.MAX_CARDS, 3)
-        many_working = [self._session(f"r{i:02d}", state="running", tool="Bash", minute=i) for i in range(6)]
+        # Cap: MAX_SESSIONS (7) sessions on screen, counts preserve full total
+        self.assertEqual(ab.MAX_SESSIONS, 7)
+        many_working = [self._session(f"r{i:02d}", state="running", tool="Bash", minute=i) for i in range(10)]
         many_board = ab.build_board(many_working, now)
-        self.assertEqual([c.key for c in many_board.cards], ["r05", "r04", "r03"])
-        self.assertEqual([o.key for o in many_board.overflow], ["r02", "r01", "r00"])
+        self.assertEqual(many_board.working_count, 10)
+        self.assertEqual([c.key for c in many_board.cards], ["r09", "r08", "r07", "r06", "r05", "r04", "r03"])
 
 
 @unittest.skipIf(PIL is None, "the demos need Pillow")
@@ -1472,13 +1489,10 @@ class PreviewTests(unittest.TestCase):
         waiting_img = ab.render(args, waiting_board)
         self.assertEqual(waiting_img.size, (1872, 1404))
         self.assertEqual(waiting_img.mode, "L")
-        # Waiting primary card banner uses solid black (0)
-        self.assertEqual(waiting_img.getpixel((900, 128)), 0)
-        # Progress bar region inside primary telemetry strip contains black fill pixels
-        self.assertEqual(waiting_img.crop((1600, 180, 1810, 220)).getextrema()[0], 0)
-        # Card #2 (waiting, middle) is solid black (0) and card #3 (running, bottom) is slate (48)
-        self.assertEqual(waiting_img.getpixel((900, 610)), 0)
-        self.assertEqual(waiting_img.getpixel((900, 1020)), 48)
+        # Clean white background with pixel pet on left and inline progress bar on row 1 right
+        self.assertEqual(waiting_img.getpixel((10, 10)), 255)
+        self.assertEqual(waiting_img.crop((64, 180, 128, 240)).getextrema()[0], 0)
+        self.assertLess(waiting_img.crop((1660, 230, 1815, 270)).getextrema()[0], 80)
 
         working_sessions = [
             ab.AgentSession(
@@ -1501,10 +1515,7 @@ class PreviewTests(unittest.TestCase):
                 transcript=(
                     ab.TranscriptEntry(role="user", text="重构 transcript 渲染并跑完整回归"),
                     ab.TranscriptEntry(role="tool", title="Read", text="examples/agent_board.py"),
-                    ab.TranscriptEntry(role="tool", title="Edit", text="examples/agent_board.py"),
-                    ab.TranscriptEntry(role="tool", title="Bash", text="python3 -m unittest", failed=True),
                     ab.TranscriptEntry(role="assistant", text="发现一个边界条件，修正后重跑单测。"),
-                    ab.TranscriptEntry(role="tool", title="Bash", text="python3 -m unittest -v tests/test_agent_board.py"),
                 ),
             ),
             waiting_sessions[0],
@@ -1514,13 +1525,10 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(working_board.cards[0].key, "claude:working_hero")
         working_img = ab.render(args, working_board)
         self.assertEqual(working_img.size, (1872, 1404))
-        # Working primary banner uses crisp dark slate (48)
-        self.assertEqual(working_img.getpixel((900, 128)), 48)
-        # Transcript body inside primary card contains dark rendered pixels
-        self.assertLess(working_img.crop((80, 230, 1700, 560)).getextrema()[0], 100)
+        self.assertLess(working_img.crop((140, 250, 1700, 420)).getextrema()[0], 100)
 
-        # Render 1-card, 2-card, 4-session, and 6-session (with bottom summary bar) layouts cleanly
-        for n in (1, 2, 4, 6):
+        # Render 1, 4, 7, and 9 session lists cleanly without overflow or crash
+        for n in (1, 4, 7, 9):
             batch = [
                 ab.AgentSession(
                     agent=(ab.AGENT_CLAUDE, ab.AGENT_ANTIGRAVITY, ab.AGENT_CODEX)[i % 3],
@@ -1537,33 +1545,13 @@ class PreviewTests(unittest.TestCase):
             ]
             img = ab.render(args, ab.build_board(batch, local_dt(15)))
             self.assertEqual(img.size, (1872, 1404))
-            if n > ab.MAX_CARDS:
-                # Bottom summary bar renders dark text and status pill at y=1296..1380
-                self.assertEqual(img.crop((100, 1300, 320, 1376)).getextrema()[0], 0)
 
-    def test_render_expands_latest_user_preserves_titles_and_identity(self) -> None:
+    def test_render_list_keeps_identity_and_uses_ascii_preview_prefix(self) -> None:
         from types import SimpleNamespace
         from unittest.mock import patch
         from PIL import ImageDraw
 
         args = SimpleNamespace(font=None)
-        # 1. Long follow-up user message after short assistant reply expands beyond 2 lines
-        long_followup = "请确认验收标准和边界条件，详细列出回归清单。" * 12
-        s_user = ab.AgentSession(
-            agent=ab.AGENT_CODEX,
-            key="u1",
-            project="PixerTool",
-            title="追问验收标准",
-            state="thinking",
-            needs_input=False,
-            tool="",
-            message="Done.",
-            updated=local_dt(15),
-            transcript=(
-                ab.TranscriptEntry(role="assistant", text="Done."),
-                ab.TranscriptEntry(role="user", text=long_followup),
-            ),
-        )
         drawn_texts: list[str] = []
         orig_text = ImageDraw.ImageDraw.text
 
@@ -1571,14 +1559,7 @@ class PreviewTests(unittest.TestCase):
             drawn_texts.append(str(text))
             return orig_text(self_draw, xy, text, *a, **kw)
 
-        with patch.object(ImageDraw.ImageDraw, "text", capture_text):
-            ab.render(args, ab.build_board([s_user], local_dt(15)))
-        user_lines = [t for t in drawn_texts if "验收标准" in t]
-        self.assertGreater(len(user_lines), 2)
-
-        # 2. Tool-heavy 3-card stack still shows every card's distinct title and keeps Agent/Project on long MCP tools
-        many_tools = tuple(ab.TranscriptEntry(role="tool", title="Bash", text="pytest") for _ in range(15))
-        three = [
+        seven = [
             ab.AgentSession(
                 agent=ab.AGENT_CLAUDE,
                 key=f"t:{i}",
@@ -1589,16 +1570,16 @@ class PreviewTests(unittest.TestCase):
                 tool="mcp_very_long_enterprise_database_query_and_export_tool",
                 message="",
                 updated=local_dt(15 - i),
-                transcript=many_tools,
+                metrics=ab.SessionMetrics(model="claude-opus-5-5", context_tokens=100_000, cache_hit_rate=0.95),
             )
-            for i in range(3)
+            for i in range(7)
         ]
-        drawn_texts.clear()
         with patch.object(ImageDraw.ImageDraw, "text", capture_text):
-            ab.render(args, ab.build_board(three, local_dt(15)))
-        for i in range(3):
-            self.assertTrue(any(f"UniqueTask{i}" in t for t in drawn_texts), f"missing title for card {i}")
-            self.assertTrue(any(f"Claude Code · Proj{i}" in t for t in drawn_texts), f"missing identity for card {i}")
+            ab.render(args, ab.build_board(seven, local_dt(15)))
+        for i in range(7):
+            self.assertTrue(any(f"Proj{i}" in t for t in drawn_texts), f"missing project for row {i}")
+            self.assertTrue(any(f"> You: UniqueTask{i}" in t for t in drawn_texts), f"missing preview for row {i}")
+            self.assertTrue(any("claude-opus-5-5" in t for t in drawn_texts))
 
     def test_send_flash_free_never_uses_flashing_waveforms(self) -> None:
         from PIL import Image
