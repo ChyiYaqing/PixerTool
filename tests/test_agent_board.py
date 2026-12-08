@@ -366,6 +366,37 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(s.state, "waiting")
         self.assertEqual(s.tool, "")
 
+    def test_large_transcript_header_tools_do_not_leak_into_tail_queue(self) -> None:
+        path = self._transcript("conv-big")
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "大任务", "created_at": iso(0)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "run_command", "args": {"Cwd": CWD, "CommandLine": "echo 1"}}],
+                "created_at": iso(0, 10),
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "x" * 600, "created_at": iso(0, 20)},
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [{"name": "ask_question", "args": {"questions": [{"question": "旧问题？"}]}}],
+                "created_at": iso(1),
+            },
+            {"step_index": 4, "type": "GENERIC", "status": "DONE", "created_at": iso(2)},
+        )
+        original_tail = ab.TAIL
+        ab.TAIL = 350
+        self.addCleanup(setattr, ab, "TAIL", original_tail)
+        s = ab.poll_antigravity(self.brain, {}, datetime.now())[0]
+        self.assertEqual(s.title, "大任务")
+        self.assertEqual(s.project, "PixerTool")
+        self.assertEqual(s.state, "thinking")
+        self.assertFalse(s.needs_input)
+
 
 class CodexAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -497,6 +528,7 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(s.state, "waiting")
         self.assertTrue(s.needs_input)
         self.assertEqual(s.message, "采用哪种迁移方式？")
+        self.assertEqual(s.updated, ab._local(iso(2)))
 
         write_jsonl(
             path,
@@ -533,6 +565,10 @@ class CodexAdapterTests(unittest.TestCase):
         sessions = {Path(x.key.split(":", 1)[1]).stem: x for x in ab.poll_codex(self.root, fresh_known, datetime.now())}
         self.assertEqual(sessions["big"].title, "最初的任务标题")
         self.assertEqual(sessions["big"].message, "尾部完成")
+
+        big.unlink()
+        ab.poll_codex(self.root, fresh_known, datetime.now())
+        self.assertNotIn(big, fresh_known)
 
     def test_turn_aborted_fallback_assistant_message_and_stale_filtered(self) -> None:
         active_path = self._path("aborted")

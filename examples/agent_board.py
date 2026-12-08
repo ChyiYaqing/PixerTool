@@ -248,6 +248,13 @@ def _read_transcript(
                     return
                 if tracked.title and tracked.project:
                     break
+            tracked.state = "thinking"
+            tracked.needs_input = False
+            tracked.tool = ""
+            tracked.message = ""
+            tracked.input_call_id = ""
+            tracked.async_question = ""
+            tracked.ag_pending.clear()
             fh.seek(tail_start)
             fh.readline()
             tracked.offset = fh.tell()
@@ -323,14 +330,17 @@ def poll_claude(
 ) -> list[AgentSession]:
     """Read active Claude Code sessions without mutating claude_sessions.ACTIVE."""
     if not projects.is_dir():
+        known.clear()
         return []
     sessions: list[AgentSession] = []
+    seen_paths: set[Path] = set()
     for path in projects.glob("*/*.jsonl"):
         try:
             stat = path.stat()
             changed = datetime.fromtimestamp(stat.st_mtime)
             if now - changed > active:
                 continue
+            seen_paths.add(path)
             if path not in known or stat.st_size < known[path].offset:
                 known[path] = cs.Session(path, changed, cs._first_line(path, stat.st_size))
             cs.read(known[path])
@@ -340,6 +350,9 @@ def poll_claude(
         if now - session.updated > active:
             continue
         sessions.append(_claude_to_agent(session))
+    for stale in list(known):
+        if stale not in seen_paths:
+            del known[stale]
     return sessions
 
 
@@ -447,14 +460,17 @@ def poll_antigravity(
 ) -> list[AgentSession]:
     """Read active top-level Antigravity transcripts, skipping subagents."""
     if not brain.is_dir():
+        known.clear()
         return []
     sessions: list[AgentSession] = []
+    seen_paths: set[Path] = set()
     for path in brain.glob("*/.system_generated/logs/transcript.jsonl"):
         try:
             stat = path.stat()
             changed = datetime.fromtimestamp(stat.st_mtime)
             if now - changed > active:
                 continue
+            seen_paths.add(path)
             if path not in known or stat.st_size < known[path].offset:
                 known[path] = _Transcript(path, changed, 0)
             tracked = known[path]
@@ -476,6 +492,9 @@ def poll_antigravity(
                 updated=tracked.updated,
             )
         )
+    for stale in list(known):
+        if stale not in seen_paths:
+            del known[stale]
     return sessions
 
 
@@ -533,8 +552,8 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
                 msg = _clean_text(str(payload.get("last_agent_message") or ""))
                 if msg:
                     tracked.message = msg
-            if at is not None:
-                tracked.updated = at
+                if at is not None:
+                    tracked.updated = at
         elif ptype == "turn_aborted":
             tracked.state = "waiting"
             tracked.needs_input = False
@@ -609,14 +628,17 @@ def poll_codex(
 ) -> list[AgentSession]:
     """Read active top-level Codex transcripts, skipping child threads."""
     if not sessions_root.is_dir():
+        known.clear()
         return []
     sessions: list[AgentSession] = []
+    seen_paths: set[Path] = set()
     for path in sessions_root.rglob("*.jsonl"):
         try:
             stat = path.stat()
             changed = datetime.fromtimestamp(stat.st_mtime)
             if now - changed > active:
                 continue
+            seen_paths.add(path)
             if path not in known or stat.st_size < known[path].offset:
                 known[path] = _Transcript(path, changed, 0)
             tracked = known[path]
@@ -638,6 +660,9 @@ def poll_codex(
                 updated=tracked.updated,
             )
         )
+    for stale in list(known):
+        if stale not in seen_paths:
+            del known[stale]
     return sessions
 
 
