@@ -1522,65 +1522,57 @@ class PreviewTests(unittest.TestCase):
         self.assertLess(working_img.crop((100, 320, 1700, 660)).getextrema()[0], 100)
 
     def test_send_flash_free_never_uses_flashing_waveforms(self) -> None:
-        from PIL import Image, ImageDraw
+        from PIL import Image
         import pixer as sdk
 
         class FakeTarget:
             def __init__(self, firmware: str = "partial") -> None:
                 self.firmware = firmware
-                self.dither = "none"
-                self.calls: list[tuple[str, object]] = []
+                self.send_calls: list[tuple[str, object]] = []
+                self.show_calls: list[dict] = []
                 self.fail = False
+                self.next_kind = "region"
 
             def send(self, image, *, waveform: str, region=None):
                 if self.fail:
                     raise sdk.PixerError("busy")
-                self.calls.append((waveform, region))
-                kind = "region" if region is not None else "full"
-                return sdk.Update(kind, region, waveform, 1024)
+                self.send_calls.append((waveform, region))
+                return sdk.Update("full" if region is None else "region", region, waveform, 1024)
 
-        img1 = Image.new("L", sdk.PANEL, 255)
-        img2 = img1.copy()
-        ImageDraw.Draw(img2).rectangle((1700, 60, 1800, 110), fill=0)
+            def show(self, image, *, clean: bool = False, flash: bool = True):
+                if self.fail:
+                    raise sdk.PixerError("busy")
+                self.show_calls.append({"clean": clean, "flash": flash})
+                if self.next_kind == "none":
+                    return sdk.Update("none", None, None, 0)
+                return sdk.Update(self.next_kind, sdk.Region(0, 0, 64, 64), sdk.FAST, 2048)
 
-        # Wide change spanning >50% of screen (top + bottom) still uses flash-free waveform "3"
-        img3 = img2.copy()
-        ImageDraw.Draw(img3).rectangle((100, 40, 1800, 100), fill=0)
-        ImageDraw.Draw(img3).rectangle((100, 1000, 1800, 1100), fill=0)
-
+        img = Image.new("L", sdk.PANEL, 255)
         target = FakeTarget("partial")
-        ok, prev = ab.send_flash_free(target, img1, None)
-        self.assertTrue(ok)
-        self.assertIsNotNone(prev)
-        self.assertEqual(target.calls[-1], (sdk.FAST, None))
 
-        # Identical frame skips upload
-        ok, prev2 = ab.send_flash_free(target, img1, prev)
-        self.assertTrue(ok)
-        self.assertEqual(len(target.calls), 1)
+        # First frame ignores stale disk cache and sends a full flash-free FAST sync
+        self.assertTrue(ab.send_flash_free(target, img, first=True))
+        self.assertEqual(target.send_calls, [(sdk.FAST, None)])
+        self.assertEqual(target.show_calls, [])
 
-        # Small change sends a partial region with FAST waveform
-        ok, prev3 = ab.send_flash_free(target, img2, prev2)
-        self.assertTrue(ok)
-        self.assertEqual(target.calls[-1][0], sdk.FAST)
-        self.assertIsNotNone(target.calls[-1][1])
+        # Subsequent frames use target.show(flash=False) under frame_lock so SHOWN_PATH stays synced
+        self.assertTrue(ab.send_flash_free(target, img, first=False))
+        self.assertEqual(target.show_calls, [{"clean": False, "flash": False}])
 
-        # >50% screen change still uses FAST waveform (never "2" or "d")
-        ok, prev4 = ab.send_flash_free(target, img3, prev3)
-        self.assertTrue(ok)
-        self.assertEqual(target.calls[-1][0], sdk.FAST)
+        # Unchanged frame returns True cleanly
+        target.next_kind = "none"
+        self.assertTrue(ab.send_flash_free(target, img, first=False))
 
-        # PixerError resets previous frame to None so next retry resyncs cleanly with FAST
+        # PixerError returns False so the caller retries
         target.fail = True
-        ok, prev5 = ab.send_flash_free(target, img1, prev4)
-        self.assertFalse(ok)
-        self.assertIsNone(prev5)
+        self.assertFalse(ab.send_flash_free(target, img, first=True))
+        self.assertFalse(ab.send_flash_free(target, img, first=False))
 
-        # Waveform firmware sends full frame with FAST waveform
-        wf_target = FakeTarget("waveform")
-        ok, _ = ab.send_flash_free(wf_target, img3, prev3)
-        self.assertTrue(ok)
-        self.assertEqual(wf_target.calls[-1], (sdk.FAST, None))
+        # Stock firmware still uses common.send(..., clean=False)
+        stock = FakeTarget("stock")
+        stock.next_kind = "full"
+        self.assertTrue(ab.send_flash_free(stock, img, first=True))
+        self.assertEqual(stock.show_calls, [{"clean": False, "flash": True}])
 
 
 if __name__ == "__main__":
