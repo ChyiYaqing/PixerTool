@@ -135,7 +135,7 @@ def _parse_ics_date(value: str) -> dt.date | None:
         return None
 
 
-def _tz_from_params(params: str, fallback: dt.tzinfo) -> dt.tzinfo:
+def _tz_from_params(params: str, fallback: dt.tzinfo | None) -> dt.tzinfo | None:
     for part in params.split(";"):
         key, sep, val = part.partition("=")
         if sep and key.strip().upper() == "TZID":
@@ -143,25 +143,32 @@ def _tz_from_params(params: str, fallback: dt.tzinfo) -> dt.tzinfo:
             try:
                 return ZoneInfo(tzid)
             except (ZoneInfoNotFoundError, ValueError):
+                print(f"warning: unknown TZID {tzid!r}, treating as local time", file=sys.stderr)
                 return fallback
     return fallback
 
 
-def _parse_ics_datetime(value: str, params: str, tz: dt.tzinfo) -> dt.datetime | None:
+def _to_target_tz(value: dt.datetime, tz: dt.tzinfo | None) -> dt.datetime:
+    return value.astimezone(tz) if tz is not None else value.astimezone()
+
+
+def _parse_ics_datetime(value: str, params: str, tz: dt.tzinfo | None) -> dt.datetime | None:
     match = ICS_DATETIME.match(value.strip())
     if not match:
         return None
     year, month, day, hour, minute, second = (int(match.group(i)) for i in range(1, 7))
     try:
         if match.group(7) == "Z":
-            return dt.datetime(year, month, day, hour, minute, second, tzinfo=dt.timezone.utc).astimezone(tz)
+            return _to_target_tz(dt.datetime(year, month, day, hour, minute, second, tzinfo=dt.timezone.utc), tz)
         source_tz = _tz_from_params(params, tz)
-        return dt.datetime(year, month, day, hour, minute, second, tzinfo=source_tz).astimezone(tz)
+        if source_tz is None:
+            return dt.datetime(year, month, day, hour, minute, second).astimezone()
+        return _to_target_tz(dt.datetime(year, month, day, hour, minute, second, tzinfo=source_tz), tz)
     except ValueError:
         return None
 
 
-def _event_from_props(props: dict[str, tuple[str, str]], day: dt.date, tz: dt.tzinfo) -> Event | None:
+def _event_from_props(props: dict[str, tuple[str, str]], day: dt.date, tz: dt.tzinfo | None) -> Event | None:
     if props.get("STATUS", ("", ""))[1].strip().upper() == "CANCELLED":
         return None
     if "DTSTART" not in props:
@@ -187,13 +194,21 @@ def _event_from_props(props: dict[str, tuple[str, str]], day: dt.date, tz: dt.tz
         return Event(time="全天", title=summary, sort_key=(0, "")) if occurs else None
 
     start_dt = _parse_ics_datetime(start_val, start_params, tz)
-    if start_dt is None or start_dt.date() != day:
+    if start_dt is None:
         return None
-    hhmm = f"{start_dt:%H:%M}"
-    return Event(time=hhmm, title=summary, sort_key=(1, hhmm))
+    if start_dt.date() == day:
+        hhmm = f"{start_dt:%H:%M}"
+        return Event(time=hhmm, title=summary, sort_key=(1, hhmm))
+    if start_dt.date() < day and "DTEND" in props:
+        end_params, end_val = props["DTEND"]
+        end_dt = _parse_ics_datetime(end_val, end_params, tz)
+        if end_dt is not None and (end_dt.date() > day or (end_dt.date() == day and end_dt.time() > dt.time(0, 0))):
+            label = f"至{end_dt:%H:%M}" if end_dt.date() == day else "全天"
+            return Event(time=label, title=summary, sort_key=(0, label))
+    return None
 
 
-def load_ics(path: Path, day: dt.date, tz: dt.tzinfo) -> tuple[Event, ...]:
+def load_ics(path: Path, day: dt.date, tz: dt.tzinfo | None = None) -> tuple[Event, ...]:
     """Load VEVENTs occurring on day from an RFC 5545 .ics file.
 
     Returns () if the file is missing. RRULE recurrence is not expanded.
@@ -659,8 +674,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         now = dt.datetime.now(dt.timezone.utc).astimezone()
         day = now.date()
-        tz = now.tzinfo or dt.timezone.utc
-        events = load_ics(args.ics, day, tz) if args.ics is not None else ()
+        events = load_ics(args.ics, day) if args.ics is not None else ()
         actions = load_inbox(args.inbox) if args.inbox is not None else ()
         signals = (
             (load_hn(args.hn, day) if args.hn is not None else ())

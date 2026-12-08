@@ -536,13 +536,14 @@ python3 misc/morning_brief.py --ics ~/cal.ics --inbox ~/inbox --hn ~/hn \
   python3 pixer_upload.py /tmp/morning.png --dither none --host 10.1.7.102 --min-battery 20
 ```
 
-Passing `--llm` asks the local LLM for one focus sentence and up to five
-selected items from Hacker News and GitHub Trending. Without `--llm`, or if the
-server fails, the script renders a local summary directly from the files.
-`--hn` and `--trending` ignore `cards.json` files older than two days, and
-`--ics` reads non-recurring events (`RRULE` is not expanded). If every
-configured source is empty, the script exits with status 1 so cron can fall
-back to another card.
+Passing `--llm` sends today's schedule titles, inbox senders and summaries, and
+the Hacker News and GitHub Trending items to that server to write one focus
+sentence and select up to five items. Omit `--llm` to keep all data local and
+render directly from the files; if `--llm` is passed and the request fails or
+times out, the script falls back to the same local layout. `--hn` and
+`--trending` ignore `cards.json` files older than two days, and `--ics` reads
+non-recurring events (`RRULE` is not expanded). If every configured source is
+empty, the script exits with status 1 so cron can fall back to another card.
 
 ### Join an existing Wi-Fi network
 

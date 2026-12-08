@@ -126,6 +126,49 @@ class LoadIcsTests(unittest.TestCase):
             ),
         )
 
+    def test_overnight_timed_events_dst_and_unknown_tzid_warning(self):
+        ics = (
+            "BEGIN:VCALENDAR\n"
+            "BEGIN:VEVENT\n"
+            "DTSTART:20261207T230000\n"
+            "DTEND:20261208T090000\n"
+            "SUMMARY:Maintenance window\n"
+            "END:VEVENT\n"
+            "BEGIN:VEVENT\n"
+            "DTSTART:20261207T220000\n"
+            "DTEND:20261208T000000\n"
+            "SUMMARY:Ended at midnight\n"
+            "END:VEVENT\n"
+            "BEGIN:VEVENT\n"
+            "DTSTART;TZID=Eastern Standard Time:20261208T100000\n"
+            "SUMMARY:Outlook zone\n"
+            "END:VEVENT\n"
+            "END:VCALENDAR\n"
+        )
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            events = mb.load_ics(self.write_ics(ics), DAY, CST)
+        self.assertEqual(
+            events,
+            (
+                mb.Event(time="至09:00", title="Maintenance window", sort_key=(0, "至09:00")),
+                mb.Event(time="10:00", title="Outlook zone", sort_key=(1, "10:00")),
+            ),
+        )
+        self.assertIn("unknown TZID 'Eastern Standard Time'", stderr.getvalue())
+
+        dst_ics = (
+            "BEGIN:VCALENDAR\n"
+            "BEGIN:VEVENT\n"
+            "DTSTART:20260308T140000Z\n"
+            "SUMMARY:Post-DST sync\n"
+            "END:VEVENT\n"
+            "END:VCALENDAR\n"
+        )
+        ny = mb.ZoneInfo("America/New_York")
+        dst_events = mb.load_ics(self.write_ics(dst_ics), dt.date(2026, 3, 8), ny)
+        self.assertEqual(dst_events, (mb.Event(time="10:00", title="Post-DST sync", sort_key=(1, "10:00")),))
+
 
 class LoadInboxTests(unittest.TestCase):
     def test_loads_from_dir_or_file_newest_first_and_tolerates_missing(self):
