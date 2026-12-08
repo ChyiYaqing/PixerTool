@@ -198,6 +198,11 @@ class MainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stderr"):
             self.assertEqual(hn.main(["next", folder]), 1)
 
+    def test_accepts_legacy_ollama_flag_with_its_default_model(self):
+        with mock.patch.object(hn, "prepare", return_value=[]) as prepare:
+            self.assertEqual(hn.main(["prepare", "d", "--ollama", "http://mini:11434"]), 0)
+        self.assertEqual(prepare.call_args.args[1:3], ("http://mini:11434", "gemma4:12b"))
+
 
 if __name__ == "__main__":
     unittest.main()

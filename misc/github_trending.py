@@ -22,6 +22,7 @@ from daily_english import CHROME, render
 TRENDING = "https://github.com/trending?since=daily"
 LLM = "http://localhost:8080"
 MODEL = "qwen4-35b-a3b"
+OLLAMA_MODEL = "gemma4:12b"
 COUNT = 10
 README_CHARS = 6000
 SCHEMA = {
@@ -197,12 +198,24 @@ def next_card(directory: Path) -> Path:
     return cards[index]
 
 
+def add_llm_args(parser: argparse.ArgumentParser) -> None:
+    server = parser.add_mutually_exclusive_group()
+    server.add_argument("--llm", help=f"OpenAI-compatible LLM server (default: {LLM})")
+    server.add_argument("--ollama", help=f"deprecated alias for --llm (model defaults to {OLLAMA_MODEL})")
+    parser.add_argument("--model", help=f"model name (default: {MODEL})")
+
+
+def llm_config(args: argparse.Namespace) -> tuple[str, str]:
+    if args.ollama is not None:
+        return args.ollama, OLLAMA_MODEL if args.model is None else args.model
+    return (LLM if args.llm is None else args.llm), (MODEL if args.model is None else args.model)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["prepare", "next"])
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--llm", default=LLM, help=f"OpenAI-compatible LLM server (default: {LLM})")
-    parser.add_argument("--model", default=MODEL, help=f"model name (default: {MODEL})")
+    add_llm_args(parser)
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -213,7 +226,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "next":
             print(next_card(args.directory))
             return 0
-        for rank, repo in enumerate(prepare(args.directory, args.llm, args.model, args.chrome, dt.date.today()), 1):
+        llm, model = llm_config(args)
+        for rank, repo in enumerate(prepare(args.directory, llm, model, args.chrome, dt.date.today()), 1):
             print(f"{rank:2} {repo['name']}: {repo.get('summary', {}).get('tagline', '(no summary)')}")
         return 0
     except (OSError, ValueError, RuntimeError) as exc:

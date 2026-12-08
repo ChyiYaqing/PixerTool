@@ -239,6 +239,22 @@ class MainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stderr"):
             self.assertEqual(trending.main(["next", folder]), 1)
 
+    def test_llm_and_legacy_ollama_flags(self):
+        cases = [
+            (["prepare", "d"], ("http://localhost:8080", "qwen4-35b-a3b")),
+            (["prepare", "d", "--llm", "http://mini:8080"], ("http://mini:8080", "qwen4-35b-a3b")),
+            (["prepare", "d", "--llm", "http://mini:8080", "--model", "m"], ("http://mini:8080", "m")),
+            (["prepare", "d", "--ollama", "http://mini:11434"], ("http://mini:11434", "gemma4:12b")),
+            (["prepare", "d", "--ollama", "http://mini:11434", "--model", "gemma4:e4b"], ("http://mini:11434", "gemma4:e4b")),
+        ]
+        for argv, expected in cases:
+            with self.subTest(argv=argv), mock.patch.object(trending, "prepare", return_value=[]) as prepare:
+                self.assertEqual(trending.main(argv), 0)
+                self.assertEqual(prepare.call_args.args[1:3], expected)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as exit_err:
+            trending.main(["prepare", "d", "--llm", "http://a", "--ollama", "http://b"])
+        self.assertEqual(exit_err.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,7 +34,7 @@ import uuid
 from pathlib import Path
 
 from daily_english import CHROME, render
-from github_trending import LLM, MODEL, chat, get, text
+from github_trending import add_llm_args, chat, get, llm_config, text
 
 CONFIG = Path.home() / ".config" / "pixer"
 # The Primary tab. Over IMAP it answers only to its internal name: category:primary matches nothing.
@@ -383,8 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=CONFIG,
                         help=f"folder with 'gmail' (address and app password), 'github-token' and 'mattermost' "
                              f"(server URL and personal access token) (default: {CONFIG})")
-    parser.add_argument("--llm", default=LLM, help=f"OpenAI-compatible LLM server (default: {LLM})")
-    parser.add_argument("--model", default=MODEL, help=f"model name (default: {MODEL})")
+    add_llm_args(parser)
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -416,7 +415,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "done":
                 done(args.directory, args.card)
                 return 0
-            new = poll(args.directory, args.config, args.llm, args.model, args.chrome)
+            llm, model = llm_config(args)
+            new = poll(args.directory, args.config, llm, model, args.chrome)
             if new:
                 counts = {s: sum(i["source"] == s for i in new) for s in ("Gmail", "GitHub", "Mattermost")}
                 print(" ".join(f"{s} {n}" for s, n in counts.items() if n), "new")  # counts only, no content

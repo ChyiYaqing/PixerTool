@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 from daily_english import CHROME, render
-from github_trending import LLM, MODEL, chat
+from github_trending import add_llm_args, chat, llm_config
 
 MAX_WORDS = 16
 LOOSE_ENDS = {"a", "an", "the", "our", "my", "your", "their", "to", "of", "for", "and", "we"}
@@ -126,8 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cards", type=Path, help="cards.json written by hacker_news.py prepare")
     parser.add_argument("-o", "--output", type=Path, default=Path("news-english.png"))
-    parser.add_argument("--llm", default=LLM, help=f"OpenAI-compatible LLM server (default: {LLM})")
-    parser.add_argument("--model", default=MODEL, help=f"model name (default: {MODEL})")
+    add_llm_args(parser)
     parser.add_argument("--chrome", default=CHROME, help="Chrome or Chromium binary")
     return parser
 
@@ -136,7 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         day = dt.date.today()
-        pick, story = choose(load_stories(args.cards, day), args.llm, args.model)
+        llm, model = llm_config(args)
+        pick, story = choose(load_stories(args.cards, day), llm, model)
         render(card_page(pick, story, day), args.output, args.chrome)
         print(f"{args.output}: {pick['english']}  ({story['title']})")
         return 0

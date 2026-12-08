@@ -101,6 +101,15 @@ class MainTests(unittest.TestCase):
             with mock.patch.object(ne, "chat", return_value=[]):
                 self.assertEqual(ne.main([str(cards)]), 1)
 
+    def test_accepts_legacy_ollama_flag_with_its_default_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cards = Path(folder) / "cards.json"
+            cards.write_text(json.dumps({"day": (dt.date.today() - dt.timedelta(days=1)).isoformat(), "stories": STORIES}), encoding="utf-8")
+            with mock.patch.object(ne, "chat", return_value={"picks": [PICK]}) as chat, \
+                    mock.patch.object(ne, "render"), mock.patch("sys.stdout"):
+                self.assertEqual(ne.main([str(cards), "--ollama", "http://mini:11434"]), 0)
+        self.assertEqual(chat.call_args.args[:2], ("http://mini:11434", "gemma4:12b"))
+
 
 if __name__ == "__main__":
     unittest.main()

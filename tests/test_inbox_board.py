@@ -634,6 +634,11 @@ class TakeAndMainTests(unittest.TestCase):
             with mock.patch.object(ib, "poll", side_effect=RuntimeError("every source failed")):
                 self.assertEqual(ib.main(["poll", folder]), 1)
 
+    def test_accepts_legacy_ollama_flag_with_its_default_model(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ib, "poll", return_value=[]) as poll:
+            self.assertEqual(ib.main(["poll", folder, "--ollama", "http://mini:11434"]), 0)
+        self.assertEqual(poll.call_args.args[2:4], ("http://mini:11434", "gemma4:12b"))
+
 
 if __name__ == "__main__":
     unittest.main()
