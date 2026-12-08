@@ -450,12 +450,23 @@ class MainCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no items found", stderr.getvalue())
 
+    def _freeze_now(self):
+        class FixedDateTime(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return NOW if tz is None else NOW.astimezone(tz)
+
+        patcher = mock.patch.object(mb.dt, "datetime", FixedDateTime)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_default_runs_without_llm_and_renders_png(self):
+        self._freeze_now()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             hn_dir = root / "hn"
             hn_dir.mkdir()
-            today = dt.date.today().isoformat()
+            today = NOW.astimezone().date().isoformat()
             (hn_dir / "cards.json").write_text(
                 json.dumps({"day": today, "stories": [{"title": "S1", "summary": {"title": "测试", "what": "内容", "views": []}}]}),
                 encoding="utf-8",
@@ -494,12 +505,13 @@ class MainCliTests(unittest.TestCase):
         self.assertIn("1 条未读消息", prompt)
 
     def test_llm_and_ollama_flags_forward_server_and_model(self):
+        self._freeze_now()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             cards = root / "cards.json"
             out = root / "brief.png"
             cards.write_text(
-                json.dumps({"day": dt.date.today().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
+                json.dumps({"day": NOW.astimezone().date().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
                 encoding="utf-8",
             )
             reply = {"lead": "今天看 a/b。", "picks": [{"index": 1, "title": "a/b", "takeaway": "值得看"}]}
@@ -515,11 +527,12 @@ class MainCliTests(unittest.TestCase):
             self.assertEqual(chat_mock.call_args.args[:2], ("http://mini:11434", "gemma4:12b"))
 
     def test_render_error_exits_1(self):
+        self._freeze_now()
         with tempfile.TemporaryDirectory() as folder:
             cards = Path(folder) / "cards.json"
             out = Path(folder) / "brief.png"
             cards.write_text(
-                json.dumps({"day": dt.date.today().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
+                json.dumps({"day": NOW.astimezone().date().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
                 encoding="utf-8",
             )
             stderr = io.StringIO()

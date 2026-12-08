@@ -77,10 +77,21 @@ class CardPageTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def _freeze_today(self):
+        class FixedDate(dt.date):
+            @classmethod
+            def today(cls):
+                return DAY
+
+        patcher = mock.patch.object(ne.dt, "date", FixedDate)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_renders_the_card(self):
+        self._freeze_today()
         with tempfile.TemporaryDirectory() as folder:
             cards = Path(folder) / "cards.json"
-            cards.write_text(json.dumps({"day": (dt.date.today() - dt.timedelta(days=1)).isoformat(), "stories": STORIES}), encoding="utf-8")
+            cards.write_text(json.dumps({"day": (DAY - dt.timedelta(days=1)).isoformat(), "stories": STORIES}), encoding="utf-8")
             out = Path(folder) / "card.png"
             with mock.patch.object(ne, "chat", return_value={"picks": [PICK]}), \
                     mock.patch.object(ne, "render") as render, mock.patch("sys.stdout"):
@@ -90,21 +101,23 @@ class MainTests(unittest.TestCase):
         self.assertEqual(output, out)
 
     def test_failures_exit_1(self):
+        self._freeze_today()
         with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stderr"):
             cards = Path(folder) / "cards.json"
             self.assertEqual(ne.main([str(cards)]), 1)  # missing
             cards.write_text("null")
             self.assertEqual(ne.main([str(cards)]), 1)  # not the shape prepare writes
-            cards.write_text(json.dumps({"day": (dt.date.today() - dt.timedelta(days=1)).isoformat(), "stories": STORIES}))
+            cards.write_text(json.dumps({"day": (DAY - dt.timedelta(days=1)).isoformat(), "stories": STORIES}))
             with mock.patch.object(ne, "chat", side_effect=http.client.IncompleteRead(b"{", 100)):
                 self.assertEqual(ne.main([str(cards)]), 1)
             with mock.patch.object(ne, "chat", return_value=[]):
                 self.assertEqual(ne.main([str(cards)]), 1)
 
     def test_accepts_legacy_ollama_flag_with_its_default_model(self):
+        self._freeze_today()
         with tempfile.TemporaryDirectory() as folder:
             cards = Path(folder) / "cards.json"
-            cards.write_text(json.dumps({"day": (dt.date.today() - dt.timedelta(days=1)).isoformat(), "stories": STORIES}), encoding="utf-8")
+            cards.write_text(json.dumps({"day": (DAY - dt.timedelta(days=1)).isoformat(), "stories": STORIES}), encoding="utf-8")
             with mock.patch.object(ne, "chat", return_value={"picks": [PICK]}) as chat, \
                     mock.patch.object(ne, "render"), mock.patch("sys.stdout"):
                 self.assertEqual(ne.main([str(cards), "--ollama", "http://mini:11434"]), 0)

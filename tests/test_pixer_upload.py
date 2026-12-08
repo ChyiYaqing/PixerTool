@@ -360,14 +360,15 @@ class TerminalStream(io.StringIO):
 class ProgressTests(unittest.TestCase):
     def test_redirected_output_stays_line_based(self):
         stream = io.StringIO()
-        progress = pixer_upload.Progress(1000, stream=stream)
-        for count in range(100, 1001, 100):
-            progress.sent(count)
+        total = 10 * 1024 * 1024
+        progress = pixer_upload.Progress(total, stream=stream)
+        for step in range(1, 11):
+            progress.sent((total * step) // 10)
         progress.close()
         lines = stream.getvalue().splitlines()
         self.assertEqual(len(lines), 10)
-        self.assertEqual(lines[0], "Sent 10% (0.00/0.00 MB)")
-        self.assertEqual(lines[-1], "Sent 100% (0.00/0.00 MB)")
+        self.assertEqual(lines[0], "Sent 10% (1.00/10.00 MB)")
+        self.assertEqual(lines[-1], "Sent 100% (10.00/10.00 MB)")
         self.assertNotIn("\r", stream.getvalue())
 
     def test_terminal_output_redraws_one_line(self):
@@ -844,9 +845,12 @@ class MinimumBatteryTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.mocks["build_payload"].return_value = (b"\x00" * 4, 4, 2)
         self.mocks["upload_payload"].return_value = b"#end1#"
-        self.out = unittest.mock.patch("sys.stdout", new_callable=io.StringIO).start()
-        self.err = unittest.mock.patch("sys.stderr", new_callable=io.StringIO).start()
-        self.addCleanup(unittest.mock.patch.stopall)
+        out_patch = unittest.mock.patch("sys.stdout", new_callable=io.StringIO)
+        err_patch = unittest.mock.patch("sys.stderr", new_callable=io.StringIO)
+        self.out = out_patch.start()
+        self.err = err_patch.start()
+        self.addCleanup(out_patch.stop)
+        self.addCleanup(err_patch.stop)
         pixer_upload.SHOWN_PATH.unlink(missing_ok=True)
 
     def battery(self, level):
@@ -1048,13 +1052,19 @@ class FrameLockTests(unittest.TestCase):
                 pass
 
     def test_waiting_never_sleeps_past_the_deadline(self):
+        now = [100.0]
+
+        def fake_sleep(seconds):
+            now[0] += seconds
+
         with pixer_upload.frame_lock("10.0.0.5", 6000, wait=0), \
-                unittest.mock.patch.object(pixer_upload.time, "sleep") as sleep:
+                unittest.mock.patch.object(pixer_upload.time, "monotonic", side_effect=lambda: now[0]), \
+                unittest.mock.patch.object(pixer_upload.time, "sleep", side_effect=fake_sleep) as sleep:
             with self.assertRaises(pixer_upload.FrameBusy):
                 with pixer_upload.frame_lock("10.0.0.5", 6000, wait=0.05):
                     pass
-        self.assertTrue(sleep.call_args_list)
-        self.assertTrue(all(call.args[0] <= 0.05 for call in sleep.call_args_list))
+        self.assertEqual(len(sleep.call_args_list), 1)
+        self.assertAlmostEqual(sleep.call_args_list[0].args[0], 0.05)
 
     def test_another_process_holding_the_frame_is_seen(self):
         script = (
@@ -1072,7 +1082,20 @@ class FrameLockTests(unittest.TestCase):
             [sys.executable, "-c", script, str(MODULE_PATH), str(pixer_upload.LOCK_DIR)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
-        self.addCleanup(holder.wait, 5)
+
+        def cleanup_holder():
+            for pipe in (holder.stdin, holder.stdout):
+                if pipe and not pipe.closed:
+                    pipe.close()
+            if holder.poll() is None:
+                holder.terminate()
+                try:
+                    holder.wait(5)
+                except subprocess.TimeoutExpired:
+                    holder.kill()
+                    holder.wait(5)
+
+        self.addCleanup(cleanup_holder)
         self.assertEqual(holder.stdout.readline(), "held\n")
 
         with self.assertRaises(pixer_upload.FrameBusy):
@@ -1090,16 +1113,20 @@ class TransferFailureTests(unittest.TestCase):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
+        listener.settimeout(5)
         port = listener.getsockname()[1]
 
         def hang_up():
-            connection, _ = listener.accept()
-            connection.close()
+            try:
+                connection, _ = listener.accept()
+                connection.close()
+            except OSError:
+                return
 
-        worker = threading.Thread(target=hang_up)
+        worker = threading.Thread(target=hang_up, daemon=True)
         worker.start()
+        self.addCleanup(worker.join, 5)
         self.addCleanup(listener.close)
-        self.addCleanup(worker.join)
 
         with self.assertRaises(pixer_upload.PixerError) as caught:
             pixer_upload.upload_payload(

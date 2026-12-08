@@ -60,33 +60,47 @@ class FakeMcu:
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
+        self.listener.settimeout(5)
         self.port = self.listener.getsockname()[1]
         self.received = {}
-        self.thread = threading.Thread(target=self.serve)
+        self.error = None
+        self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
 
     def serve(self):
-        connection, _ = self.listener.accept()
-        with connection:
-            connection.settimeout(10)
-            assert connection.recv(64) == b"#TEST#"
-            connection.sendall(b"Hello PC!")
-            assert connection.recv(64) == b"sendFile"
-            connection.sendall(b"filepath")
-            self.received["path"] = connection.recv(64)
-            self.received["size"] = connection.recv(64)
-            size = int(self.received["size"])
-            connection.sendall(b"Start")
-            data = bytearray()
-            while len(data) < size:
-                data.extend(connection.recv(65536))
-            self.received["data"] = bytes(data)
-            connection.sendall(b"OK!")
-            self.received["after"] = connection.recv(64)
+        try:
+            connection, _ = self.listener.accept()
+            with connection:
+                connection.settimeout(10)
+                assert connection.recv(64) == b"#TEST#"
+                connection.sendall(b"Hello PC!")
+                assert connection.recv(64) == b"sendFile"
+                connection.sendall(b"filepath")
+                self.received["path"] = connection.recv(64)
+                self.received["size"] = connection.recv(64)
+                size = int(self.received["size"])
+                connection.sendall(b"Start")
+                data = bytearray()
+                while len(data) < size:
+                    chunk = connection.recv(65536)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                self.received["data"] = bytes(data)
+                connection.sendall(b"OK!")
+                self.received["after"] = connection.recv(64)
+        except OSError as exc:
+            if self.listener.fileno() != -1:
+                self.error = exc
+        except Exception as exc:  # noqa: BLE001
+            self.error = exc
 
     def close(self):
-        self.thread.join(10)
         self.listener.close()
+        self.thread.join(5)
+        if self.error is not None:
+            err, self.error = self.error, None
+            raise err
 
 
 class InstallTests(unittest.TestCase):
