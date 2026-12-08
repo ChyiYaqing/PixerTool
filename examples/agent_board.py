@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""High-density multi-card dashboard for Claude Code, Antigravity, and Codex sessions.
+"""Desk-readable multi-card dashboard for Claude Code, Antigravity, and Codex sessions.
 
     python3 examples/agent_board.py --host 10.1.7.102 --firmware partial
 
 Sessions are sorted in reverse chronological order (most recently active first).
-Up to 6 active sessions are expanded simultaneously in an adaptive full-screen
-card grid (1 full, 2 stacked, 3 hybrid, 4/5/6 Bento grid) with live transcripts
-and telemetry; overflow sessions sit in a compact footer strip. On partial or
-waveform firmware, every update uses the flash-free waveform.
+Up to 3 active sessions are expanded simultaneously as full-width, large-font
+cards filling the 1872x1404 screen (1 full, 2 stacked, 3 stacked); additional
+sessions sit in a readable summary bar at the bottom. On partial or waveform
+firmware, every update uses the flash-free waveform.
 """
 
 from __future__ import annotations
@@ -35,9 +35,9 @@ DEFAULT_CODEX = Path.home() / ".codex" / "sessions"
 DEFAULT_ACTIVE = timedelta(minutes=15)
 TAIL = 2 << 20
 
-MAX_CARDS = 6
+MAX_CARDS = 3
 MAX_TRANSCRIPT = 24
-MARGIN = 40
+MARGIN = 44
 
 AGENT_CLAUDE = "Claude Code"
 AGENT_ANTIGRAVITY = "Antigravity"
@@ -155,9 +155,11 @@ class SessionCard:
 class OverflowItem:
     key: str
     agent: str
+    agent_kind: str
     project: str
     status: str
     waiting: bool
+    summary: str
     right: str
 
 
@@ -659,7 +661,12 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
     if entry_type == "USER_INPUT":
         raw = str(entry.get("content") or "")
         match = _USER_REQUEST_RE.search(raw)
-        prompt_text = match.group(1) if match else raw
+        if match:
+            prompt_text = match.group(1)
+        elif "<USER_REQUEST>" in raw:
+            prompt_text = raw.split("<USER_REQUEST>", 1)[1].replace("</USER_REQUEST>", "")
+        else:
+            prompt_text = raw
         if not tracked.title and prompt_text.strip():
             tracked.title = _line(prompt_text)
         cleaned_prompt = _clean_text(prompt_text)
@@ -1213,9 +1220,11 @@ def _overflow_for(session: AgentSession, now: datetime) -> OverflowItem:
     return OverflowItem(
         key=session.key,
         agent=AGENT_SHORT.get(session.agent, session.agent),
+        agent_kind=session.agent,
         project=session.project,
         status=_status_for(session),
         waiting=is_waiting,
+        summary=_line(session.message or session.title),
         right=format_short_wait(now - session.updated) if is_waiting else f"{session.updated:%H:%M}",
     )
 
@@ -1244,49 +1253,26 @@ def layout_rects(
     y1: int,
     gap: int = 18,
 ) -> list[tuple[int, int, int, int]]:
-    """Compute adaptive full-canvas card rectangles for 0..6 active sessions."""
+    """Compute full-width vertical card rectangles for 0..3 desk-readable cards."""
     if count <= 0:
         return []
     if count == 1:
         return [(x0, y0, x1, y1)]
     height = y1 - y0
-    col_w = ((x1 - x0) - gap) // 2
-    lx0, lx1 = x0, x0 + col_w
-    rx0, rx1 = lx1 + gap, x1
     if count == 2:
         top_h = int((height - gap) * 0.54)
         return [(x0, y0, x1, y0 + top_h), (x0, y0 + top_h + gap, x1, y1)]
-    if count == 3:
-        top_h = int((height - gap) * 0.52)
-        by0 = y0 + top_h + gap
-        return [(x0, y0, x1, y0 + top_h), (lx0, by0, lx1, y1), (rx0, by0, rx1, y1)]
-    if count == 4:
-        half = (height - gap) // 2
-        by0 = y0 + half + gap
-        return [
-            (lx0, y0, lx1, y0 + half),
-            (rx0, y0, rx1, y0 + half),
-            (lx0, by0, lx1, y1),
-            (rx0, by0, rx1, y1),
-        ]
-    row_h = (height - 2 * gap) // 3
-    r1y0 = y0 + row_h + gap
-    r2y0 = r1y0 + row_h + gap
-    if count == 5:
-        return [
-            (lx0, y0, lx1, y0 + row_h),
-            (rx0, y0, rx1, y0 + row_h),
-            (lx0, r1y0, lx1, r1y0 + row_h),
-            (rx0, r1y0, rx1, r1y0 + row_h),
-            (x0, r2y0, x1, y1),
-        ]
+    avail = height - 2 * gap
+    h0 = int(avail * 0.37)
+    h1 = (avail - h0) // 2
+    y1_end = y0 + h0
+    y2_start = y1_end + gap
+    y2_end = y2_start + h1
+    y3_start = y2_end + gap
     return [
-        (lx0, y0, lx1, y0 + row_h),
-        (rx0, y0, rx1, y0 + row_h),
-        (lx0, r1y0, lx1, r1y0 + row_h),
-        (rx0, r1y0, rx1, r1y0 + row_h),
-        (lx0, r2y0, lx1, y1),
-        (rx0, r2y0, rx1, y1),
+        (x0, y0, x1, y1_end),
+        (x0, y2_start, x1, y2_end),
+        (x0, y3_start, x1, y1),
     ]
 
 
@@ -1386,8 +1372,7 @@ def _draw_card_transcript(
     width: int,
     get_font,
     *,
-    compact: bool,
-    dense: bool,
+    spacious: bool,
 ) -> None:
     from pixer.draw import clip, wrap
 
@@ -1409,12 +1394,10 @@ def _draw_card_transcript(
         None,
     )
 
-    if dense:
-        u_fs, u_lh, t_fs, t_lh, a_fs, a_lh, ao_fs, ao_lh = 22, 28, 21, 26, 24, 31, 22, 28
-    elif compact:
-        u_fs, u_lh, t_fs, t_lh, a_fs, a_lh, ao_fs, ao_lh = 24, 31, 23, 29, 26, 34, 24, 31
+    if spacious:
+        u_fs, u_lh, t_fs, t_lh, a_fs, a_lh, ao_fs, ao_lh = 36, 46, 34, 43, 44, 56, 36, 46
     else:
-        u_fs, u_lh, t_fs, t_lh, a_fs, a_lh, ao_fs, ao_lh = 26, 34, 25, 32, 29, 38, 26, 34
+        u_fs, u_lh, t_fs, t_lh, a_fs, a_lh, ao_fs, ao_lh = 34, 43, 32, 40, 40, 50, 34, 43
 
     def make_block(
         idx: int,
@@ -1427,13 +1410,13 @@ def _draw_card_transcript(
             if max_h is not None and not expand:
                 max_l = min(max_l, max(1, max_h // u_lh))
             lines = tuple(wrap(f"You: {entry.text}", get_font(u_fs), width, max_lines=max_l))
-            return _TranscriptBlock(idx, "user", len(lines) * u_lh, 5, lines=lines, font_size=u_fs, line_h=u_lh, fill=64)
+            return _TranscriptBlock(idx, "user", len(lines) * u_lh, 6, lines=lines, font_size=u_fs, line_h=u_lh, fill=64)
         if entry.role == "tool":
             return _TranscriptBlock(
                 idx,
                 "tool",
                 t_lh,
-                4,
+                5,
                 title=entry.title,
                 args=entry.text,
                 failed=entry.failed,
@@ -1442,7 +1425,7 @@ def _draw_card_transcript(
             )
         if idx == latest_asst_idx:
             fsize, lh, fill = a_fs, a_lh, 0
-            default_max = 5 if (idx == len(entries) - 1 and card.state == "waiting") else 3
+            default_max = 4 if (idx == len(entries) - 1 and card.state == "waiting") else 3
             max_l = max(1, max_h // lh) if (expand and max_h is not None) else default_max
         else:
             fsize, lh, fill = ao_fs, ao_lh, 48
@@ -1450,9 +1433,9 @@ def _draw_card_transcript(
         if max_h is not None and not expand:
             max_l = min(max_l, max(1, max_h // lh))
         lines = tuple(wrap(entry.text, get_font(fsize), width, max_lines=max_l))
-        return _TranscriptBlock(idx, "assistant", len(lines) * lh, 6, lines=lines, font_size=fsize, line_h=lh, fill=fill)
+        return _TranscriptBlock(idx, "assistant", len(lines) * lh, 7, lines=lines, font_size=fsize, line_h=lh, fill=fill)
 
-    avail_h = max(32, bottom - top)
+    avail_h = max(40, bottom - top)
     chosen: list[_TranscriptBlock] = []
     used_h = 0
     for idx in range(len(entries) - 1, -1, -1):
@@ -1472,7 +1455,7 @@ def _draw_card_transcript(
 
     if not any(blk.kind == "user" for blk in chosen) and card.title and card.title != card.message:
         hdr_line = clip(f"You: {card.title}", get_font(u_fs), width)
-        hdr_blk = _TranscriptBlock(-1, "user", u_lh, 5, lines=(hdr_line,), font_size=u_fs, line_h=u_lh, fill=80)
+        hdr_blk = _TranscriptBlock(-1, "user", u_lh, 6, lines=(hdr_line,), font_size=u_fs, line_h=u_lh, fill=80)
         while len(chosen) > 1 and used_h + hdr_blk.height + hdr_blk.gap > avail_h:
             dropped = chosen.pop(0)
             used_h -= dropped.height + dropped.gap
@@ -1503,9 +1486,9 @@ def _draw_card_transcript(
             draw.text((x, cur_y), shown_head, font=tool_font, fill=0)
             if blk.args and shown_head:
                 head_w = int(tool_font.getlength(shown_head))
-                rest_x = x + head_w + 10
+                rest_x = x + head_w + 14
                 rest_w = (x + width) - rest_x
-                if rest_w > 36:
+                if rest_w > 40:
                     draw.text((rest_x, cur_y), clip(blk.args, tool_font, rest_w), font=tool_font, fill=80)
             cur_y += blk.height + blk.gap
         else:
@@ -1527,38 +1510,37 @@ def _draw_card(
     from pixer.draw import clip
 
     x0, y0, x1, y1 = rect
-    card_w = x1 - x0
     card_h = y1 - y0
-    compact = card_w < 1000 or card_h < 460
-    dense = card_h < 440
+    spacious = card_h >= 520
 
     shadow = 5 if primary else 4
-    draw.rounded_rectangle((x0 + shadow, y0 + shadow, x1 + shadow, y1 + shadow), radius=14, fill=0 if primary else 96)
-    draw.rounded_rectangle((x0, y0, x1, y1), radius=14, fill=255, outline=0, width=3 if primary else 2)
+    draw.rounded_rectangle((x0 + shadow, y0 + shadow, x1 + shadow, y1 + shadow), radius=16, fill=0 if primary else 96)
+    draw.rounded_rectangle((x0, y0, x1, y1), radius=16, fill=255, outline=0, width=3 if primary else 2)
 
-    header_h = 48 if dense else (54 if compact else 60)
+    header_h = 74 if spacious else 68
     header_y1 = y0 + header_h
     banner_fill = 0 if card.state == "waiting" else 48
-    draw.rounded_rectangle((x0, y0, x1, header_y1), radius=14, fill=banner_fill)
-    draw.rectangle((x0, header_y1 - 14, x1, header_y1), fill=banner_fill)
+    draw.rounded_rectangle((x0, y0, x1, header_y1), radius=16, fill=banner_fill)
+    draw.rectangle((x0, header_y1 - 16, x1, header_y1), fill=banner_fill)
     banner_mid = (y0 + header_y1) // 2
 
-    _draw_pet(draw, card.agent, x0 + 16, banner_mid - 15, cell=3, body_fill=255, eye_fill=banner_fill)
+    pet_cell = 4
+    pet_w = 14 * pet_cell
+    _draw_pet(draw, card.agent, x0 + 20, banner_mid - 20, cell=pet_cell, body_fill=255, eye_fill=banner_fill)
 
-    banner_font = get_font(24 if dense else (26 if compact else 30))
-    draw.text((x1 - 16, banner_mid), card.time_label, font=banner_font, fill=255, anchor="rm")
+    banner_font = get_font(40 if spacious else 38)
+    draw.text((x1 - 22, banner_mid), card.time_label, font=banner_font, fill=255, anchor="rm")
     time_w = int(banner_font.getlength(card.time_label))
 
-    agent_label = card.agent_short if compact else card.agent
-    identity = f"{agent_label} · {card.project}" if card.project else agent_label
-    banner_x = x0 + 16 + 42 + 12
-    banner_avail = (x1 - 16 - time_w - 14) - banner_x
+    identity = f"{card.agent} · {card.project}" if card.project else card.agent
+    banner_x = x0 + 20 + pet_w + 18
+    banner_avail = (x1 - 22 - time_w - 20) - banner_x
     if banner_avail > 40:
         sep = " · "
         sep_w = int(banner_font.getlength(sep))
         id_w = int(banner_font.getlength(identity))
-        id_budget = min(id_w, max(120, int(banner_avail * 0.55)))
-        status_budget = max(80, banner_avail - id_budget - sep_w)
+        id_budget = min(id_w, max(180, int(banner_avail * 0.55)))
+        status_budget = max(120, banner_avail - id_budget - sep_w)
         shown_status = clip(card.status, banner_font, status_budget)
         status_w = int(banner_font.getlength(shown_status)) if shown_status else 0
         rem_w = max(0, banner_avail - (status_w + sep_w if shown_status else 0))
@@ -1575,16 +1557,16 @@ def _draw_card(
         telemetry_parts.append(f"→ {card.subagents} 子任务")
 
     if telemetry_parts or card.context_ratio is not None:
-        strip_h = 30 if dense else (34 if compact else 36)
+        strip_h = 46 if spacious else 42
         strip_y1 = header_y1 + strip_h
         strip_mid = (header_y1 + strip_y1) // 2
         draw.rectangle((x0 + 2, header_y1, x1 - 2, strip_y1), fill=244)
         draw.line((x0 + 2, strip_y1, x1 - 2, strip_y1), fill=210, width=1)
 
-        right_limit = x1 - 16
+        right_limit = x1 - 22
         if card.context_ratio is not None:
-            bar_w, bar_h = (88 if compact else 140), 11
-            bar_x1 = x1 - 16
+            bar_w, bar_h = (170 if spacious else 160), 14
+            bar_x1 = x1 - 22
             bar_x0 = bar_x1 - bar_w
             bar_y0 = strip_mid - bar_h // 2
             draw.rectangle((bar_x0, bar_y0, bar_x1, bar_y0 + bar_h), fill=255, outline=0, width=2)
@@ -1592,49 +1574,62 @@ def _draw_card(
             fill_w = round((bar_w - 4) * ratio)
             if fill_w > 0:
                 draw.rectangle((bar_x0 + 2, bar_y0 + 2, bar_x0 + 2 + fill_w - 1, bar_y0 + bar_h - 2), fill=0)
-            right_limit = bar_x0 - 12
+            right_limit = bar_x0 - 16
 
         if telemetry_parts:
-            telemetry_font = get_font(20 if dense else (21 if compact else 23))
-            telemetry_avail = right_limit - (x0 + 18)
+            telemetry_font = get_font(28)
+            telemetry_avail = right_limit - (x0 + 24)
             draw.text(
-                (x0 + 18, strip_mid),
+                (x0 + 24, strip_mid),
                 clip(" · ".join(telemetry_parts), telemetry_font, telemetry_avail),
                 font=telemetry_font,
                 fill=48,
                 anchor="lm",
             )
-        body_top = strip_y1 + 8
+        body_top = strip_y1 + 10
     else:
-        body_top = header_y1 + 10
+        body_top = header_y1 + 12
 
-    body_x = x0 + 18
-    body_w = (x1 - 18) - body_x
-    body_bottom = y1 - 10
-    _draw_card_transcript(
-        draw,
-        card,
-        body_x,
-        body_top,
-        body_bottom,
-        body_w,
-        get_font,
-        compact=compact,
-        dense=dense,
-    )
-    draw.rounded_rectangle((x0, y0, x1, y1), radius=14, outline=0, width=3 if primary else 2)
+    body_x = x0 + 24
+    body_w = (x1 - 24) - body_x
+    body_bottom = y1 - 12
+    _draw_card_transcript(draw, card, body_x, body_top, body_bottom, body_w, get_font, spacious=spacious)
+    draw.rounded_rectangle((x0, y0, x1, y1), radius=16, outline=0, width=3 if primary else 2)
 
 
-def _draw_overflow_bar(draw, overflow: tuple[OverflowItem, ...], y_mid: int, width: int, get_font) -> None:
+def _draw_overflow_bar(draw, overflow: tuple[OverflowItem, ...], y0: int, y1: int, width: int, get_font) -> None:
     from pixer.draw import clip
 
-    font_obj = get_font(22)
-    parts: list[str] = []
-    for item in overflow:
-        label = f"{item.agent}·{item.project}" if item.project else item.agent
-        parts.append(f"{label} ({item.status} {item.right})")
-    text = f"更多会话 (+{len(overflow)})  " + "  ·  ".join(parts)
-    draw.text((MARGIN, y_mid), clip(text, font_obj, width - 2 * MARGIN), font=font_obj, fill=64, anchor="lm")
+    first = overflow[0]
+    x0, x1 = MARGIN, width - MARGIN - 5
+    mid = (y0 + y1) // 2
+    draw.rounded_rectangle((x0, y0, x1, y1), radius=12, fill=244, outline=0, width=2)
+    _draw_pet(draw, first.agent_kind or first.agent, x0 + 16, mid - 15, cell=3, body_fill=0, eye_fill=244)
+
+    pill_x0 = x0 + 70
+    pill_w = 160
+    pill_fill = 0 if first.waiting else 64
+    draw.rounded_rectangle((pill_x0, mid - 20, pill_x0 + pill_w, mid + 20), radius=8, fill=pill_fill)
+    draw.text(
+        (pill_x0 + pill_w // 2, mid),
+        clip(first.status, get_font(26), pill_w - 14),
+        font=get_font(26),
+        fill=255,
+        anchor="mm",
+    )
+
+    body_font = get_font(30)
+    extra = len(overflow) - 1
+    right_text = f"{first.right} · +{extra} 更多" if extra > 0 else first.right
+    draw.text((x1 - 18, mid), right_text, font=body_font, fill=0, anchor="rm")
+    right_w = int(body_font.getlength(right_text)) + 20
+
+    label = f"{first.agent} · {first.project}" if first.project else first.agent
+    text = f"{label}  {first.summary}" if first.summary else label
+    tx = pill_x0 + pill_w + 18
+    avail = (x1 - 18 - right_w) - tx
+    if avail > 40:
+        draw.text((tx, mid), clip(text, body_font, avail), font=body_font, fill=0, anchor="lm")
 
 
 def render(args, board: Board):
@@ -1653,17 +1648,17 @@ def render(args, board: Board):
             fonts[size] = cached
         return cached
 
-    header_mid = 46
-    draw.text((MARGIN, header_mid), "Agent 看板", font=get_font(42), fill=0, anchor="lm")
+    header_mid = 50
+    draw.text((MARGIN, header_mid), "Agent 看板", font=get_font(46), fill=0, anchor="lm")
 
-    clock_font = get_font(36)
+    clock_font = get_font(40)
     draw.text((width - MARGIN, header_mid), board.clock, font=clock_font, fill=0, anchor="rm")
     clock_w = int(clock_font.getlength(board.clock))
 
-    live_x1 = width - MARGIN - clock_w - 16
-    live_x0 = live_x1 - 74
-    draw.rounded_rectangle((live_x0, header_mid - 15, live_x1, header_mid + 15), radius=7, fill=0)
-    draw.text(((live_x0 + live_x1) // 2, header_mid), "LIVE", font=get_font(19), fill=255, anchor="mm")
+    live_x1 = width - MARGIN - clock_w - 18
+    live_x0 = live_x1 - 80
+    draw.rounded_rectangle((live_x0, header_mid - 16, live_x1, header_mid + 16), radius=8, fill=0)
+    draw.text(((live_x0 + live_x1) // 2, header_mid), "LIVE", font=get_font(21), fill=255, anchor="mm")
 
     total = board.waiting_count + board.working_count
     summary_text = (
@@ -1671,8 +1666,8 @@ def render(args, board: Board):
         if total == 0
         else f"{total} 个会话 · {board.waiting_count} 等你回复 · {board.working_count} 运行中"
     )
-    draw.text((live_x0 - 20, header_mid), summary_text, font=get_font(28), fill=64, anchor="rm")
-    draw.line((MARGIN, 86, width - MARGIN, 86), fill=0, width=3)
+    draw.text((live_x0 - 22, header_mid), summary_text, font=get_font(32), fill=64, anchor="rm")
+    draw.line((MARGIN, 94, width - MARGIN, 94), fill=0, width=3)
 
     if total == 0 or not board.cards:
         pet_cell = 4
@@ -1692,14 +1687,16 @@ def render(args, board: Board):
         )
         return image
 
-    grid_top = 102
-    grid_bottom = height - (56 if board.overflow else 28)
-    rects = layout_rects(len(board.cards), MARGIN, grid_top, width - MARGIN - 5, grid_bottom, gap=18)
+    grid_top = 110
+    footer_h = 84
+    grid_bottom = height - (24 + footer_h + 14) if board.overflow else height - 28
+    gap = 16 if board.overflow else 18
+    rects = layout_rects(len(board.cards), MARGIN, grid_top, width - MARGIN - 5, grid_bottom, gap=gap)
     for idx, (card, rect) in enumerate(zip(board.cards, rects)):
         _draw_card(draw, card, rect, get_font, primary=(idx == 0))
 
     if board.overflow:
-        _draw_overflow_bar(draw, board.overflow, height - 24, width, get_font)
+        _draw_overflow_bar(draw, board.overflow, height - 24 - footer_h, height - 24, width, get_font)
     return image
 
 

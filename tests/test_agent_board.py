@@ -689,6 +689,16 @@ class AntigravityAdapterTests(unittest.TestCase):
             ),
         )
 
+        # Unclosed <USER_REQUEST> tag from truncated content is stripped cleanly
+        unclosed = self._transcript("conv-unclosed")
+        write_jsonl(
+            unclosed,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": "ctx\n<USER_REQUEST>帮我看下日志", "created_at": iso(0)},
+        )
+        u = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, {}, datetime.now())}["conv-unclosed"]
+        self.assertEqual(u.title, "帮我看下日志")
+        self.assertEqual(u.transcript[0], ab.TranscriptEntry(role="user", text="帮我看下日志"))
+
     def test_json_quoted_tool_args_unquoted_for_project_and_transcript(self) -> None:
         path = self._transcript("conv-quoted")
         write_jsonl(
@@ -1185,33 +1195,18 @@ class BoardLogicTests(unittest.TestCase):
         tie_run = self._session("d", state="running", tool="Read", minute=15)
         self.assertEqual([s.key for s in ab.sort_sessions([old_wait, newest_run, mid_think, tie_run])], ["d", "c", "b", "a"])
 
-        for count in range(1, 7):
-            rects = ab.layout_rects(count, 40, 102, 1827, 1376, gap=18)
+        for count in range(1, 4):
+            rects = ab.layout_rects(count, 44, 110, 1823, 1376, gap=18)
             self.assertEqual(len(rects), count)
             for x0, y0, x1, y1 in rects:
-                self.assertGreaterEqual(x0, 40)
-                self.assertGreaterEqual(y0, 102)
-                self.assertLessEqual(x1, 1827)
+                self.assertEqual((x0, x1), (44, 1823))
+                self.assertGreaterEqual(y0, 110)
                 self.assertLessEqual(y1, 1376)
-                self.assertGreater(x1 - x0, 800)
-                self.assertGreater(y1 - y0, 380)
-            # Every layout fills the canvas vertically from top to bottom
-            self.assertEqual(min(r[1] for r in rects), 102)
-            self.assertEqual(max(r[3] for r in rects), 1376)
-            # Pairwise non-overlapping
-            for i, (ax0, ay0, ax1, ay1) in enumerate(rects):
-                for bx0, by0, bx1, by1 in rects[i + 1 :]:
-                    self.assertTrue(ax1 <= bx0 or bx1 <= ax0 or ay1 <= by0 or by1 <= ay0)
-
-        # 3-card hybrid: card #1 full width on top, #2 and #3 side-by-side below
-        r3 = ab.layout_rects(3, 40, 102, 1827, 1376, gap=18)
-        self.assertEqual((r3[0][0], r3[0][2]), (40, 1827))
-        self.assertEqual(r3[1][1], r3[2][1])
-        self.assertLess(r3[1][2], r3[2][0])
-
-        # 5-card grid: last card spans full width so no blank corner remains
-        r5 = ab.layout_rects(5, 40, 102, 1827, 1376, gap=18)
-        self.assertEqual((r5[4][0], r5[4][2]), (40, 1827))
+                self.assertGreater(y1 - y0, 360)
+            self.assertEqual(rects[0][1], 110)
+            self.assertEqual(rects[-1][3], 1376)
+            for i in range(len(rects) - 1):
+                self.assertEqual(rects[i + 1][1] - rects[i][3], 18)
 
     def test_build_board_cards_ordering_and_overflow(self) -> None:
         now = local_dt(20)
@@ -1269,8 +1264,8 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(board.clock, "10:20")
         self.assertEqual(board.waiting_count, 3)
         self.assertEqual(board.working_count, 2)
-        self.assertEqual(board.overflow, ())
-        self.assertEqual([c.key for c in board.cards], ["run_newest", "think_second", "wait_new", "wait_mid", "wait_old"])
+        self.assertEqual([c.key for c in board.cards], ["run_newest", "think_second", "wait_new"])
+        self.assertEqual([o.key for o in board.overflow], ["wait_mid", "wait_old"])
 
         c0 = board.cards[0]
         self.assertEqual(c0.state, "running")
@@ -1285,17 +1280,15 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(board.cards[1].status, "思考中")
         self.assertEqual(board.cards[2].status, "等你回复")
         self.assertEqual(board.cards[2].time_label, "已等 5m")
-        self.assertEqual(board.cards[3].status, "需要确认")
-        self.assertEqual(board.cards[4].model, "gpt-6.2-sol")
-        self.assertEqual(board.cards[4].metrics_text, "ctx 45K · cache 88%")
-        self.assertEqual(board.cards[4].subagents, 1)
-        self.assertEqual(board.cards[4].time_label, "已等 15m")
+        self.assertEqual(board.overflow[0].status, "需要确认")
+        self.assertEqual(board.overflow[0].summary, "确认？")
+        self.assertEqual(board.overflow[1].right, "已等 15m")
 
-        # Cap: MAX_CARDS (6) expanded cards, remaining sessions placed in overflow
-        self.assertEqual(ab.MAX_CARDS, 6)
-        many_working = [self._session(f"r{i:02d}", state="running", tool="Bash", minute=i) for i in range(9)]
+        # Cap: MAX_CARDS (3) big full-width cards, remaining sessions placed in overflow
+        self.assertEqual(ab.MAX_CARDS, 3)
+        many_working = [self._session(f"r{i:02d}", state="running", tool="Bash", minute=i) for i in range(6)]
         many_board = ab.build_board(many_working, now)
-        self.assertEqual([c.key for c in many_board.cards], ["r08", "r07", "r06", "r05", "r04", "r03"])
+        self.assertEqual([c.key for c in many_board.cards], ["r05", "r04", "r03"])
         self.assertEqual([o.key for o in many_board.overflow], ["r02", "r01", "r00"])
 
 
@@ -1480,12 +1473,12 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(waiting_img.size, (1872, 1404))
         self.assertEqual(waiting_img.mode, "L")
         # Waiting primary card banner uses solid black (0)
-        self.assertEqual(waiting_img.getpixel((900, 120)), 0)
+        self.assertEqual(waiting_img.getpixel((900, 128)), 0)
         # Progress bar region inside primary telemetry strip contains black fill pixels
-        self.assertEqual(waiting_img.crop((1600, 165, 1820, 196)).getextrema()[0], 0)
-        # Bottom-left (waiting) and bottom-right (running) cards both render into lower half
-        self.assertEqual(waiting_img.getpixel((400, 795)), 0)
-        self.assertEqual(waiting_img.getpixel((1300, 795)), 48)
+        self.assertEqual(waiting_img.crop((1600, 180, 1810, 220)).getextrema()[0], 0)
+        # Card #2 (waiting, middle) is solid black (0) and card #3 (running, bottom) is slate (48)
+        self.assertEqual(waiting_img.getpixel((900, 610)), 0)
+        self.assertEqual(waiting_img.getpixel((900, 1020)), 48)
 
         working_sessions = [
             ab.AgentSession(
@@ -1522,12 +1515,12 @@ class PreviewTests(unittest.TestCase):
         working_img = ab.render(args, working_board)
         self.assertEqual(working_img.size, (1872, 1404))
         # Working primary banner uses crisp dark slate (48)
-        self.assertEqual(working_img.getpixel((900, 120)), 48)
+        self.assertEqual(working_img.getpixel((900, 128)), 48)
         # Transcript body inside primary card contains dark rendered pixels
-        self.assertLess(working_img.crop((80, 210, 1700, 720)).getextrema()[0], 100)
+        self.assertLess(working_img.crop((80, 230, 1700, 560)).getextrema()[0], 100)
 
-        # Render 4-card, 6-card, and 8-session (with overflow footer) layouts cleanly
-        for n in (4, 6, 8):
+        # Render 1-card, 2-card, 4-session, and 6-session (with bottom summary bar) layouts cleanly
+        for n in (1, 2, 4, 6):
             batch = [
                 ab.AgentSession(
                     agent=(ab.AGENT_CLAUDE, ab.AGENT_ANTIGRAVITY, ab.AGENT_CODEX)[i % 3],
@@ -1545,8 +1538,8 @@ class PreviewTests(unittest.TestCase):
             img = ab.render(args, ab.build_board(batch, local_dt(15)))
             self.assertEqual(img.size, (1872, 1404))
             if n > ab.MAX_CARDS:
-                # Overflow footer renders dark text near bottom of canvas
-                self.assertLess(img.crop((40, 1360, 1200, 1398)).getextrema()[0], 128)
+                # Bottom summary bar renders dark text and status pill at y=1296..1380
+                self.assertEqual(img.crop((100, 1300, 320, 1376)).getextrema()[0], 0)
 
     def test_render_expands_latest_user_preserves_titles_and_identity(self) -> None:
         from types import SimpleNamespace
@@ -1583,9 +1576,9 @@ class PreviewTests(unittest.TestCase):
         user_lines = [t for t in drawn_texts if "验收标准" in t]
         self.assertGreater(len(user_lines), 2)
 
-        # 2. Tool-heavy 6-card grid still shows every card's distinct title and keeps Agent/Project on long MCP tools
+        # 2. Tool-heavy 3-card stack still shows every card's distinct title and keeps Agent/Project on long MCP tools
         many_tools = tuple(ab.TranscriptEntry(role="tool", title="Bash", text="pytest") for _ in range(15))
-        six = [
+        three = [
             ab.AgentSession(
                 agent=ab.AGENT_CLAUDE,
                 key=f"t:{i}",
@@ -1598,14 +1591,14 @@ class PreviewTests(unittest.TestCase):
                 updated=local_dt(15 - i),
                 transcript=many_tools,
             )
-            for i in range(6)
+            for i in range(3)
         ]
         drawn_texts.clear()
         with patch.object(ImageDraw.ImageDraw, "text", capture_text):
-            ab.render(args, ab.build_board(six, local_dt(15)))
-        for i in range(6):
+            ab.render(args, ab.build_board(three, local_dt(15)))
+        for i in range(3):
             self.assertTrue(any(f"UniqueTask{i}" in t for t in drawn_texts), f"missing title for card {i}")
-            self.assertTrue(any(f"Claude · Proj{i}" in t for t in drawn_texts), f"missing identity for card {i}")
+            self.assertTrue(any(f"Claude Code · Proj{i}" in t for t in drawn_texts), f"missing identity for card {i}")
 
     def test_send_flash_free_never_uses_flashing_waveforms(self) -> None:
         from PIL import Image
