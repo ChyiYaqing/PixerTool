@@ -846,6 +846,14 @@ class PreviewTests(unittest.TestCase):
                         self.assertEqual(image.size, (1872, 1404))
                         self.assertEqual(image.convert("L").getextrema()[0], 0)
 
+    def test_active_minutes_rejects_non_positive(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(EXAMPLES / "agent_board.py"), "--active-minutes", "0", "--preview", "unused.png"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--active-minutes must be at least 1", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

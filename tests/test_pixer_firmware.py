@@ -1,10 +1,10 @@
+import concurrent.futures
 import hashlib
 import io
 import importlib.util
 import socket
 import sys
 import tempfile
-import threading
 import typing
 import unittest
 import unittest.mock
@@ -63,44 +63,46 @@ class FakeMcu:
         self.listener.settimeout(5)
         self.port = self.listener.getsockname()[1]
         self.received = {}
-        self.error = None
-        self.thread = threading.Thread(target=self.serve, daemon=True)
-        self.thread.start()
+        self._closed = False
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self._future = self._pool.submit(self.serve)
 
     def serve(self):
         try:
             connection, _ = self.listener.accept()
-            with connection:
-                connection.settimeout(10)
-                assert connection.recv(64) == b"#TEST#"
-                connection.sendall(b"Hello PC!")
-                assert connection.recv(64) == b"sendFile"
-                connection.sendall(b"filepath")
-                self.received["path"] = connection.recv(64)
-                self.received["size"] = connection.recv(64)
-                size = int(self.received["size"])
-                connection.sendall(b"Start")
-                data = bytearray()
-                while len(data) < size:
-                    chunk = connection.recv(65536)
-                    if not chunk:
-                        break
-                    data.extend(chunk)
-                self.received["data"] = bytes(data)
-                connection.sendall(b"OK!")
-                self.received["after"] = connection.recv(64)
-        except OSError as exc:
-            if self.listener.fileno() != -1:
-                self.error = exc
-        except Exception as exc:  # noqa: BLE001
-            self.error = exc
+        except OSError:
+            if self._closed:
+                return
+            raise
+        with connection:
+            connection.settimeout(10)
+            assert connection.recv(64) == b"#TEST#"
+            connection.sendall(b"Hello PC!")
+            assert connection.recv(64) == b"sendFile"
+            connection.sendall(b"filepath")
+            self.received["path"] = connection.recv(64)
+            self.received["size"] = connection.recv(64)
+            size = int(self.received["size"])
+            connection.sendall(b"Start")
+            data = bytearray()
+            while len(data) < size:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    break
+                data.extend(chunk)
+            self.received["data"] = bytes(data)
+            connection.sendall(b"OK!")
+            self.received["after"] = connection.recv(64)
 
     def close(self):
+        if self._closed:
+            return
+        self._closed = True
         self.listener.close()
-        self.thread.join(5)
-        if self.error is not None:
-            err, self.error = self.error, None
-            raise err
+        try:
+            self._future.result(timeout=5)
+        finally:
+            self._pool.shutdown(wait=False)
 
 
 class InstallTests(unittest.TestCase):

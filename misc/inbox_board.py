@@ -17,6 +17,7 @@ import argparse
 import base64
 import datetime as dt
 import email
+import email.errors
 import email.policy
 import email.utils
 import fcntl
@@ -84,7 +85,7 @@ class GmailIMAP(imaplib.IMAP4_SSL):
             return super()._create_socket(timeout)
         url = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
         if not url.hostname:
-            raise OSError(f"invalid https proxy URL: {proxy!r}")
+            raise OSError("invalid https proxy URL")
         sock = socket.create_connection((url.hostname, url.port or 80), timeout)
         try:
             target = f"{self.host}:{self.port}"
@@ -151,7 +152,7 @@ def gmail_messages(address: str, password: str, known: set[str]) -> tuple[list[d
             if raw is not None:
                 try:
                     found.append(parse_mail(uid.decode(), raw, when))
-                except Exception as exc:  # noqa: BLE001
+                except (email.errors.MessageError, LookupError, ValueError, KeyError, TypeError) as exc:
                     print(f"Gmail {uid.decode()}: skipped ({type(exc).__name__})", file=sys.stderr)
     return found, {f"gmail:{uid.decode()}" for uid in uids}
 
@@ -336,6 +337,11 @@ def _pair(lines: list[str], name: str) -> tuple[str, str]:
     return lines[0], lines[1]
 
 
+def _gmail_fetch(lines: list[str], known: set[str]) -> tuple[list[dict], set[str]]:
+    address, password = _pair(lines, "gmail")
+    return gmail_messages(address, password.replace(" ", ""), known)
+
+
 def poll(directory: Path, config: Path, llm: str | None, model: str, chrome: str) -> list[dict]:
     """Fetch every source; add what is new to the pending card and drop what is no longer unread."""
     items, unread, failures = [], {}, 0
@@ -344,7 +350,7 @@ def poll(directory: Path, config: Path, llm: str | None, model: str, chrome: str
     seen, old = state["seen"], state["pending"]
     known = set(seen) | {i["key"] for i in old}
     # Google shows an app password in groups of four letters; the spaces are not part of it.
-    for name, fetch in (("Gmail", gmail and (lambda: (lambda a, p: gmail_messages(a, p.replace(" ", ""), known))(*_pair(gmail, "gmail")))),
+    for name, fetch in (("Gmail", gmail and (lambda: _gmail_fetch(gmail, known))),
                         ("GitHub", token and (lambda: github_notifications(token[0]))),
                         ("Mattermost", mm and (lambda: mattermost_posts(*_pair(mm, "mattermost"))))):
         if not fetch:

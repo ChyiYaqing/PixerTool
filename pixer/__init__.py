@@ -201,7 +201,8 @@ def shown_frame(frame: str) -> Optional[Shown]:
         limit = stride * height
         decompressor = zlib.decompressobj()
         rows = decompressor.decompress(pixels, limit + 1)
-        if not decompressor.eof or len(rows) != limit or any(rows[::stride]):  # only unfiltered rows, as gray_png writes
+        filter_bytes = rows[::stride]
+        if not decompressor.eof or len(rows) != limit or any(filter_bytes):
             return None
         gray = b"".join(rows[y * stride + 1 : (y + 1) * stride] for y in range(height))
         levels = gray.translate(bytes(value // 17 for value in range(256)))

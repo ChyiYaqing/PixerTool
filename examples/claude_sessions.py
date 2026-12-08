@@ -128,11 +128,13 @@ def _prompt(text: str) -> str:
     return _line(f"/{name.group(1)} {args.group(1) if args else ''}") if name else ""
 
 
-def _has_pending_ask(session: Session) -> bool:
-    return any(
-        0 <= idx < len(session.steps) and session.steps[idx].text.split("  ", 1)[0] in ASKS
-        for idx in session.pending.values()
-    )
+def _pending_ask_tool(session: Session) -> str:
+    for idx in reversed(list(session.pending.values())):
+        if 0 <= idx < len(session.steps):
+            tool_name = session.steps[idx].text.split("  ", 1)[0]
+            if tool_name in ASKS:
+                return tool_name
+    return ""
 
 
 def _user(session: Session, entry: dict) -> None:
@@ -152,10 +154,11 @@ def _user(session: Session, entry: dict) -> None:
         session.pending.clear()
         session.state = "waiting"
     elif results:
-        if _has_pending_ask(session):
-            session.state = "waiting"
+        ask = _pending_ask_tool(session)
+        if ask:
+            session.state, session.tool = "waiting", ask
         else:
-            session.state = "running" if session.pending else "thinking"  # parallel calls still out
+            session.state = "running" if session.pending else "thinking"
     elif (entry.get("origin") or {}).get("kind") == "human" and not entry.get("isMeta"):
         session.pending.clear()
         session.state = "thinking"
@@ -180,7 +183,10 @@ def _assistant(session: Session, entry: dict) -> None:
             summary = _line(str(SUMMARIES.get(name, _first_short)(given, entry.get("cwd", ""))))
             session.pending[block["id"]] = len(session.steps)
             session.steps.append(Step(at, "tool", f"{short}  {summary}".rstrip()))
-            session.state, session.tool = ("waiting" if name in ASKS else "running"), short
+            if name in ASKS:
+                session.state, session.tool = "waiting", short
+            elif not _pending_ask_tool(session):
+                session.state, session.tool = "running", short
         elif block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip():
             session.steps.append(Step(at, "text", _line(block["text"])))
     session.updated = at

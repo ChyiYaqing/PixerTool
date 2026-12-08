@@ -17,7 +17,7 @@ import urllib.parse
 from pathlib import Path
 
 from daily_english import CHROME, render
-from github_trending import add_llm_args, chat, get, llm_config, next_card, swap_in, text, write_card_set
+from github_trending import add_llm_args, chat, get, llm_config, next_card, text, write_card_set
 
 API = "https://hacker-news.firebaseio.com/v0"
 COUNT = 8
@@ -68,7 +68,7 @@ def comments(story: dict) -> list[str]:
     for number in story.get("kids", [])[:COMMENTS * 2]:  # some are dead or deleted
         try:
             entry = item(number)
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             print(f"comment {number}: skipped ({exc!r})", file=sys.stderr)
             continue
         if entry.get("text") and live(entry):

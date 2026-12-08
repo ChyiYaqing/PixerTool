@@ -174,23 +174,27 @@ class UploadHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.reply(HTTPStatus.CONFLICT, "Another photo is being sent. Try again in a moment.")
             return
+        self.server._upload_started()
         try:
-            # Hold the frame against other processes too, such as a scheduled
-            # upload, before reading the photo: a busy frame is refused at once.
-            with pixer.frame_lock(self.server.frame_host, self.server.frame_port, wait=0):
-                status, message = self.receive(length, fit)
-        except pixer.FrameBusy:
-            self.close_connection = True
-            status, message = HTTPStatus.CONFLICT, "The frame is busy with another upload. Try again in a minute."
-        except OSError as exc:
-            # The lock file itself could not be opened, for example another user's.
-            self.close_connection = True
-            status, message = HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not reserve the frame: {exc}"
+            try:
+                # Hold the frame against other processes too, such as a scheduled
+                # upload, before reading the photo: a busy frame is refused at once.
+                with pixer.frame_lock(self.server.frame_host, self.server.frame_port, wait=0):
+                    status, message = self.receive(length, fit)
+            except pixer.FrameBusy:
+                self.close_connection = True
+                status, message = HTTPStatus.CONFLICT, "The frame is busy with another upload. Try again in a minute."
+            except OSError as exc:
+                # The lock file itself could not be opened, for example another user's.
+                self.close_connection = True
+                status, message = HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not reserve the frame: {exc}"
+            finally:
+                # Free the frame before replying: a client may send its next photo as
+                # soon as it reads the reply.
+                self.server.frame_lock.release()
+            self.reply(status, message)
         finally:
-            # Free the frame before replying: a client may send its next photo as
-            # soon as it reads the reply.
-            self.server.frame_lock.release()
-        self.reply(status, message)
+            self.server._upload_finished()
 
     def receive(self, length: int, fit: str) -> tuple[HTTPStatus, str]:
         try:
@@ -270,6 +274,22 @@ class PixerWebServer(ThreadingHTTPServer):
         self.frame_port = frame_port
         self.min_battery = min_battery
         self.frame_lock = threading.Lock()
+        self._upload_cond = threading.Condition()
+        self._active_uploads = 0
+
+    def _upload_started(self) -> None:
+        with self._upload_cond:
+            self._active_uploads += 1
+
+    def _upload_finished(self) -> None:
+        with self._upload_cond:
+            self._active_uploads -= 1
+            if self._active_uploads == 0:
+                self._upload_cond.notify_all()
+
+    def wait_for_uploads(self, timeout: float = 30.0) -> bool:
+        with self._upload_cond:
+            return self._upload_cond.wait_for(lambda: self._active_uploads == 0, timeout=timeout)
 
 
 def find_frame(port: int) -> str:
@@ -330,8 +350,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 server.serve_forever()
             except KeyboardInterrupt:
                 print("\nstopped")
-            with server.frame_lock:
-                pass
+            server.wait_for_uploads()
     finally:
         if install_sigterm and previous_sigterm is not None:
             signal.signal(signal.SIGTERM, previous_sigterm)

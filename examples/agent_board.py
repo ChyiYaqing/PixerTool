@@ -426,15 +426,11 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                 tracked.updated = at
         elif status in ("DONE", "ERROR"):
             if tracked.ag_pending:
-                finished = entry.get("tool_name") or entry.get("name")
-                if isinstance(finished, str) and finished in tracked.ag_pending:
-                    tracked.ag_pending.remove(finished)
-                else:
-                    non_ask = next(
-                        (i for i, name in enumerate(tracked.ag_pending) if name != "ask_question"),
-                        None,
-                    )
-                    tracked.ag_pending.pop(0 if non_ask is None else non_ask)
+                non_ask = next(
+                    (i for i, name in enumerate(tracked.ag_pending) if name != "ask_question"),
+                    None,
+                )
+                tracked.ag_pending.pop(0 if non_ask is None else non_ask)
             if "ask_question" in tracked.ag_pending:
                 tracked.state = "waiting"
                 tracked.needs_input = True

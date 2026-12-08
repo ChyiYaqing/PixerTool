@@ -192,10 +192,13 @@ class TranscriptTests(unittest.TestCase):
             prompt("plan", minute=0),
             tool_use("ask1", "AskUserQuestion", {"questions": [{"question": "继续吗？"}]}, minute=1),
             tool_use("read1", "Read", {"file_path": "/work/a.py"}, minute=1),
-            tool_result("read1", minute=2),
         )
         session = cs.poll(self.projects, self.known, datetime.now())[0]
-        self.assertEqual(session.state, "waiting")
+        self.assertEqual((session.state, session.tool), ("waiting", "AskUserQuestion"))
+
+        self.write(tool_result("read1", minute=2))
+        session = cs.poll(self.projects, self.known, datetime.now())[0]
+        self.assertEqual((session.state, session.tool), ("waiting", "AskUserQuestion"))
         self.assertIn("ask1", session.pending)
 
         self.write(

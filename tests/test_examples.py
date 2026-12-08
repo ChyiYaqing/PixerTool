@@ -209,6 +209,37 @@ class ExampleTests(unittest.TestCase):
             self.run_demo("clock.py")
         self.assertIn("--host and --firmware are required", caught.exception.stderr)
 
+    def test_radar_coastline_downloads_atomically_and_enforces_size_limit(self):
+        import io
+        import unittest.mock
+
+        sys.path.insert(0, str(EXAMPLES))
+        import radar
+
+        geojson = b'{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[[140.39,35.77],[140.40,35.78]]}}]}'
+        where = radar.Map(*radar.NARITA, 40.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "coast.geojson"
+            resp = unittest.mock.MagicMock()
+            resp.__enter__.return_value = io.BytesIO(geojson)
+            with unittest.mock.patch.object(radar.urllib.request, "urlopen", return_value=resp), \
+                    unittest.mock.patch("sys.stdout", io.StringIO()):
+                lines = radar.coastline(target, where)
+            self.assertEqual(len(lines), 1)
+            self.assertTrue(target.is_file())
+            self.assertEqual(list(Path(tmp).glob("*.part")), [])
+
+            oversized = Path(tmp) / "huge.geojson"
+            big_resp = unittest.mock.MagicMock()
+            big_resp.__enter__.return_value = io.BytesIO(b"x" * 20)
+            with unittest.mock.patch.object(radar, "COAST_MAX_BYTES", 10), \
+                    unittest.mock.patch.object(radar.urllib.request, "urlopen", return_value=big_resp), \
+                    unittest.mock.patch("sys.stdout", io.StringIO()), \
+                    self.assertRaises(ValueError):
+                radar.coastline(oversized, where)
+            self.assertFalse(oversized.exists())
+            self.assertEqual(list(Path(tmp).glob("*.part")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

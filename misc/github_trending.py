@@ -135,7 +135,7 @@ def summarise(readme_text: str, llm: str, model: str) -> dict:
 
 def card_page(repo: dict, rank: int, total: int, day: dt.date, model: str) -> str:
     owner, name = repo["name"].split("/", 1)
-    size = min(120, int(1690 / (max(len(name), 1) * 0.56)))  # a long name shrinks to stay on one line
+    name_font_px = min(120, int(1690 / (max(len(name), 1) * 0.56)))
     summary = repo.get("summary")
     if summary:
         tagline = html.escape(summary["tagline"])
@@ -154,7 +154,7 @@ def card_page(repo: dict, rank: int, total: int, day: dt.date, model: str) -> st
                border-bottom:4px solid #111; padding-bottom:20px; }}
       header b {{ color:#111; }}
       .owner {{ font-size:50px; color:#555; margin-top:60px; }}
-      .name {{ font-size:{size}px; font-weight:700; line-height:1.1; white-space:nowrap; margin-top:6px; }}
+      .name {{ font-size:{name_font_px}px; font-weight:700; line-height:1.1; white-space:nowrap; margin-top:6px; }}
       .tagline {{ font-size:62px; font-weight:600; line-height:1.35; margin-top:56px; }}
       ul {{ margin:36px 0 0; padding:0; list-style:none; }}
       li {{ font-size:44px; line-height:1.45; margin-bottom:18px; padding-left:44px; position:relative; }}
@@ -205,7 +205,6 @@ def prepare(directory: Path, llm: str, model: str, chrome: str, day: dt.date) ->
             # Whatever goes wrong for one project (no README, a sleeping LLM server, a malformed
             # reply) costs that project its summary, not the day its cards.
             print(f"{repo['name']}: no summary ({exc})", file=sys.stderr)
-    # Render into a fresh folder, then swap it in, so a failed run keeps the last good cards.
     pages = [card_page(repo, rank, len(repos), day, model) for rank, repo in enumerate(repos, 1)]
     write_card_set(directory, pages, {"day": day.isoformat(), "repos": repos}, chrome, render)
     return repos

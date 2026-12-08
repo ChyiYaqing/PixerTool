@@ -50,11 +50,15 @@ case "$verdict" in
   *) exit 1 ;;
 esac
 
+if ! git merge-base --is-ancestor "$prev" "$sha"; then
+  report "cannot fast-forward $prev to $sha"
+  exit 1
+fi
+
 {
   date
-  # --ff-only also "succeeds" when the target is behind HEAD, so check where HEAD ended up.
   if ! git merge -q --ff-only "$sha" || [ "$(git rev-parse HEAD)" != "$sha" ]; then
-    report "cannot fast-forward $prev to $sha"
+    echo "cannot fast-forward $prev to $sha"
     exit 1
   fi
   git log --oneline -1
@@ -72,7 +76,6 @@ esac
   fi
   # The photo page runs all the time, so it only picks up new code when restarted.
   if ! git diff --quiet "$prev" "$sha" -- pixer_web.py pixer_upload.py; then
-    # Anchored and user-scoped, so it matches only this user's server process.
     uid=$(id -u)
     web_re='^python3 pixer_web\.py( |$)'
     pkill -u "$uid" -f "$web_re"

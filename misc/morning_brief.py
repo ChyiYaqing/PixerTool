@@ -280,7 +280,7 @@ def load_ics(path: Path, day: dt.date, tz: dt.tzinfo | None = None) -> tuple[Eve
             continue
         if nested_depth > 0:
             continue
-        split_at = _ics_colon_index(line)
+        split_at = _unquoted_colon_index(line)
         if split_at < 0:
             continue
         head, value = line[:split_at], line[split_at + 1 :]
@@ -291,8 +291,7 @@ def load_ics(path: Path, day: dt.date, tz: dt.tzinfo | None = None) -> tuple[Eve
     return tuple(events)
 
 
-def _ics_colon_index(line: str) -> int:
-    """Index of the first ':' outside double-quoted RFC 5545 parameter values, or -1."""
+def _unquoted_colon_index(line: str) -> int:
     in_quotes = False
     for index, ch in enumerate(line):
         if ch == '"':

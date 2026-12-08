@@ -2,6 +2,7 @@ import http.client
 import io
 import json
 import signal
+import socket
 import sys
 import tempfile
 import threading
@@ -324,7 +325,7 @@ class WebUploadTests(unittest.TestCase):
         connection.putrequest("POST", "/upload")
         connection.putheader("Content-Length", "100")
         connection.endheaders(JPEG)
-        connection.sock.shutdown(1)  # SHUT_WR: EOF after fewer bytes than Content-Length
+        connection.sock.shutdown(socket.SHUT_WR)
         response = connection.getresponse()
         self.assertEqual(response.status, 400)
         self.assertIn("did not arrive completely", json.loads(response.read())["message"])
@@ -346,6 +347,27 @@ class WebUploadTests(unittest.TestCase):
             status, result = self.post()
         self.assertEqual((status, result["ok"]), (502, False))
         self.mocks["upload_payload"].assert_not_called()
+
+    def test_wait_for_uploads_waits_for_in_flight_reply_after_shutdown(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_upload(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return b"#end1#"
+
+        self.mocks["upload_payload"].side_effect = slow_upload
+        result_box = []
+        client = threading.Thread(target=lambda: result_box.append(self.post()))
+        client.start()
+        self.assertTrue(entered.wait(5))
+        self.server.shutdown()
+        self.assertFalse(self.server.wait_for_uploads(timeout=0.05))
+        release.set()
+        self.assertTrue(self.server.wait_for_uploads(timeout=5))
+        client.join(5)
+        self.assertEqual(result_box[0][0], 200)
 
 
 class StartupTests(unittest.TestCase):
@@ -412,7 +434,7 @@ class StartupTests(unittest.TestCase):
             status, _, _ = self.run_main(["--host", "10.1.7.102"])
         self.assertEqual(status, 0)
         self.assertEqual(signal.getsignal(signal.SIGTERM), before)
-        server_instance.frame_lock.__enter__.assert_called_once()
+        server_instance.wait_for_uploads.assert_called_once()
         self.assertEqual(typing.get_type_hints(pixer_web.main)["return"], int)
 
     def test_port_bind_failure_exits_1(self):

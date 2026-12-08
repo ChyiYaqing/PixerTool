@@ -400,19 +400,20 @@ class MainTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "intimidated\tI was a little intimidated by him.\n")
 
     def test_corrupt_non_dict_state_and_nested_output_path_succeed(self):
-        self.state.write_text("[]", encoding="utf-8")
-        nested_out = self.root / "sub" / "card.png"
-        nested_state = self.root / "state_dir" / "state.json"
-        nested_state.parent.mkdir()
-        nested_state.write_text("null", encoding="utf-8")
-        with contextlib.redirect_stdout(io.StringIO()):
-            code = daily_english.main([
-                "card", str(self.pool), "-o", str(nested_out),
-                "--state", str(nested_state), "--date", "2026-11-25",
-                "--chrome", fake_chrome(self.root),
-            ])
-        self.assertEqual(code, 0)
-        self.assertTrue(nested_out.is_file())
+        for payload in ("[]", "null"):
+            with self.subTest(payload=payload):
+                nested_out = self.root / f"sub_{len(payload)}" / "card.png"
+                nested_state = self.root / f"state_{len(payload)}" / "state.json"
+                nested_state.parent.mkdir()
+                nested_state.write_text(payload, encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = daily_english.main([
+                        "card", str(self.pool), "-o", str(nested_out),
+                        "--state", str(nested_state), "--date", "2026-11-25",
+                        "--chrome", fake_chrome(self.root),
+                    ])
+                self.assertEqual(code, 0)
+                self.assertTrue(nested_out.is_file())
 
 
 if __name__ == "__main__":

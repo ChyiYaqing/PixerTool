@@ -665,6 +665,43 @@ class TakeAndMainTests(unittest.TestCase):
                 client._create_socket(5)
         sock.close.assert_called_once()
 
+    def test_proxy_sends_basic_auth_and_never_leaks_credentials_on_invalid_url(self):
+        sock = mock.MagicMock()
+        sock.recv.return_value = b"HTTP/1.1 200 Connection established\r\n\r\n"
+        client = ib.GmailIMAP.__new__(ib.GmailIMAP)
+        client.host, client.port = "imap.gmail.com", 993
+        client.ssl_context = mock.MagicMock()
+        with mock.patch.object(ib.urllib.request, "getproxies_environment", return_value={"https": "http://alice:s3cr3t@proxy:8080"}), \
+                mock.patch.object(ib.urllib.request, "proxy_bypass_environment", return_value=False), \
+                mock.patch.object(ib.socket, "create_connection", return_value=sock):
+            client._create_socket(5)
+        sent = sock.sendall.call_args.args[0]
+        self.assertIn(b"Proxy-Authorization: Basic YWxpY2U6czNjcjN0\r\n", sent)
+
+        with mock.patch.object(ib.urllib.request, "getproxies_environment", return_value={"https": "http://alice:s3cr3t@:8080"}), \
+                mock.patch.object(ib.urllib.request, "proxy_bypass_environment", return_value=False):
+            with self.assertRaises(OSError) as caught:
+                client._create_socket(5)
+        self.assertNotIn("s3cr3t", str(caught.exception))
+
+    def test_single_corrupt_mail_is_skipped_and_short_secret_file_fails_cleanly(self):
+        fake = FakeIMAP({1: mail(subject="Bad"), 2: mail(subject="Good")})
+        real_parse = ib.parse_mail
+
+        def flaky_parse(uid, raw, when):
+            if uid == "1":
+                raise ib.email.errors.MessageError("broken mime")
+            return real_parse(uid, raw, when)
+
+        with mock.patch.object(ib, "GmailIMAP", fake), \
+                mock.patch.object(ib, "parse_mail", side_effect=flaky_parse), \
+                mock.patch("sys.stderr"):
+            found, keys = ib.gmail_messages("me@gmail.com", "secret", set())
+        self.assertEqual([m["key"] for m in found], ["gmail:2"])
+        self.assertEqual(keys, {"gmail:1", "gmail:2"})
+        with self.assertRaisesRegex(ValueError, "two non-empty lines"):
+            ib._pair(["only-one-line"], "gmail")
+
 
 if __name__ == "__main__":
     unittest.main()

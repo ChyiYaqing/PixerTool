@@ -616,7 +616,6 @@ class BoundaryHardeningTests(unittest.TestCase):
     def test_shown_frame_rejects_oversized_zlib_payloads(self):
         with tempfile.TemporaryDirectory() as folder:
             shown = Path(folder) / "shown.png"
-            # Valid IHDR + frame chunk, but IDAT decompresses to more bytes than a panel row buffer.
             import struct, zlib
             def chunk(kind, data):
                 return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
