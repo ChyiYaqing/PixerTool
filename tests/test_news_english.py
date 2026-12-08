@@ -110,6 +110,13 @@ class MainTests(unittest.TestCase):
                 self.assertEqual(ne.main([str(cards), "--ollama", "http://mini:11434"]), 0)
         self.assertEqual(chat.call_args.args[:2], ("http://mini:11434", "gemma4:12b"))
 
+    def test_usable_rejects_bool_story_and_normalizes_apostrophes(self):
+        self.assertFalse(ne.usable({**PICK, "story": True}, len(STORIES)))
+        curly = {**PICK, "english": "We shouldn\u2019t tighten up CI permissions late.", "phrase": "shouldn't tighten up"}
+        self.assertTrue(ne.usable(curly, len(STORIES)))
+        page = ne.card_page(curly, STORIES[0], dt.date(2026, 12, 8))
+        self.assertIn("<u>shouldn’t tighten up</u>", page)
+
 
 if __name__ == "__main__":
     unittest.main()

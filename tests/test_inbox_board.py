@@ -54,6 +54,7 @@ class FakeIMAP:
 
     def select(self, mailbox, readonly=False):
         self.calls.append(("select", mailbox, readonly))
+        return "OK", [b"1"]
 
     def uid(self, command, *args):
         self.calls.append((command,) + args)
@@ -642,6 +643,27 @@ class TakeAndMainTests(unittest.TestCase):
             self.assertEqual(poll.call_args.args[2:4], ("http://mini:8080", "qwen4-35b-a3b"))
             self.assertEqual(ib.main(["poll", folder, "--ollama", "http://mini:11434"]), 0)
             self.assertEqual(poll.call_args.args[2:4], ("http://mini:11434", "gemma4:12b"))
+
+    def test_ago_handles_z_suffix_and_fractional_seconds_on_py39(self):
+        self.assertEqual(ib.ago("2026-11-27T05:55:00.1234567Z", NOW), "4 分钟前")
+
+    def test_card_page_footer_reflects_disabled_llm(self):
+        item = {"key": "k", "source": "Gmail", "who": "Alice", "summary": "Hi", "when": "2026-11-27T05:55:00+00:00"}
+        page_no_llm = ib.card_page([item], NOW, "qwen4-35b-a3b", llm_enabled=False)
+        self.assertNotIn("qwen4-35b-a3b", page_no_llm)
+        self.assertIn("敏感内容已隐藏", page_no_llm)
+
+    def test_proxy_rejects_oversized_headers_and_closes_socket(self):
+        sock = mock.MagicMock()
+        sock.recv.return_value = b"X" * 1024
+        client = ib.GmailIMAP.__new__(ib.GmailIMAP)
+        client.host, client.port = "imap.gmail.com", 993
+        with mock.patch.object(ib.urllib.request, "getproxies_environment", return_value={"https": "http://proxy:8080"}), \
+                mock.patch.object(ib.urllib.request, "proxy_bypass_environment", return_value=False), \
+                mock.patch.object(ib.socket, "create_connection", return_value=sock):
+            with self.assertRaisesRegex(OSError, "exceeded"):
+                client._create_socket(5)
+        sock.close.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -73,7 +73,7 @@ def parse_srt(text: str) -> list[str]:
     """Return the dialogue as sentences, joining sentences that run across cues."""
     chunks: list[str] = []
     current: list[str] = []
-    for block in re.split(r"\n\s*\n", text.lstrip("﻿").replace("\r\n", "\n").strip()):
+    for block in re.split(r"\n\s*\n", text.lstrip("\ufeff").replace("\r\n", "\n").strip()):
         lines = block.split("\n")
         if len(lines) < 3 or "-->" not in lines[1]:
             continue
@@ -162,10 +162,13 @@ def load_pools(paths: list[Path]) -> list[dict]:
 
 def pick_card(cards: list[dict], state: dict, today: str, rng: random.Random) -> tuple[dict, dict]:
     """Keep one card all day; show every card once before any repeats."""
+    if not isinstance(state, dict):
+        state = {}
     by_quote = {card["quote"]: card for card in cards}
     if state.get("date") == today and state.get("quote") in by_quote:
         return by_quote[state["quote"]], state
-    shown = [quote for quote in state.get("shown", []) if quote in by_quote]
+    raw_shown = state.get("shown", [])
+    shown = [quote for quote in (raw_shown if isinstance(raw_shown, list) else []) if quote in by_quote]
     fresh = [card for card in cards if card["quote"] not in shown]
     if not fresh:
         shown = []
@@ -214,11 +217,20 @@ def render(page: str, output: Path, chrome: str) -> None:
         if len(image) < 24 or image[:8] != PNG_SIGNATURE or image[12:16] != b"IHDR" \
                 or struct.unpack(">II", image[16:24]) != (WIDTH, HEIGHT) or not image.endswith(PNG_END):
             raise RuntimeError(f"Chrome did not write a {WIDTH}x{HEIGHT} PNG")
-        output.write_bytes(image)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=output.parent, prefix=output.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as sink:
+                sink.write(image)
+            os.replace(tmp, output)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
 
 def save_state(path: Path, state: dict) -> None:
     """Replace the state file atomically, through a temporary file of this run's own."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:

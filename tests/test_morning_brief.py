@@ -530,6 +530,30 @@ class MainCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Chrome missing", stderr.getvalue())
 
+    def test_ics_quoted_colons_and_corrupt_optional_json_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ics = root / "cal.ics"
+            ics.write_text(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\n"
+                'DTSTART;TZID="Asia/Shanghai":20261208T093000\n'
+                'SUMMARY;ALTREP="https://example.com/a":设计评审\n'
+                "END:VEVENT\nEND:VCALENDAR\n",
+                encoding="utf-8",
+            )
+            events = mb.load_ics(ics, dt.date(2026, 12, 8), tz=dt.timezone(dt.timedelta(hours=8)))
+            self.assertEqual(len(events), 1)
+            self.assertEqual((events[0].time, events[0].title), ("09:30", "设计评审"))
+
+            bad_inbox = root / "state.json"
+            bad_inbox.write_text("{corrupt", encoding="utf-8")
+            bad_cards = root / "cards.json"
+            bad_cards.write_text("{corrupt", encoding="utf-8")
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(mb.load_inbox(bad_inbox), ())
+                self.assertEqual(mb.load_hn(bad_cards, dt.date(2026, 12, 8)), ())
+                self.assertEqual(mb.load_trending(bad_cards, dt.date(2026, 12, 8)), ())
+
 
 if __name__ == "__main__":
     unittest.main()

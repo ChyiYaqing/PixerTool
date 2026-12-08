@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import http.client
 import json
 import os
 import re
@@ -25,7 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from daily_english import CHROME, render
 from github_trending import add_llm_args, chat, llm_config
-from inbox_board import ago
+from inbox_board import ago, parse_iso
 
 MAX_PICKS = 5
 MAX_EVENTS = 5
@@ -277,14 +278,28 @@ def load_ics(path: Path, day: dt.date, tz: dt.tzinfo | None = None) -> tuple[Eve
         if upper.startswith("END:"):
             nested_depth = max(0, nested_depth - 1)
             continue
-        if nested_depth > 0 or ":" not in line:
+        if nested_depth > 0:
             continue
-        head, value = line.split(":", 1)
+        split_at = _ics_colon_index(line)
+        if split_at < 0:
+            continue
+        head, value = line[:split_at], line[split_at + 1 :]
         name, _, params = head.partition(";")
         props[name.strip().upper()] = (params, value)
 
     events.sort(key=lambda e: (e.sort_key, e.title))
     return tuple(events)
+
+
+def _ics_colon_index(line: str) -> int:
+    """Index of the first ':' outside double-quoted RFC 5545 parameter values, or -1."""
+    in_quotes = False
+    for index, ch in enumerate(line):
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == ":" and not in_quotes:
+            return index
+    return -1
 
 
 def _resolve_json(path: Path, filename: str) -> Path:
@@ -293,7 +308,7 @@ def _resolve_json(path: Path, filename: str) -> Path:
 
 def _parse_iso_timestamp(when: str) -> float:
     try:
-        parsed = dt.datetime.fromisoformat(when.replace("Z", "+00:00"))
+        parsed = parse_iso(when)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=dt.timezone.utc)
         return parsed.timestamp()
@@ -306,7 +321,11 @@ def load_inbox(path: Path) -> tuple[ActionItem, ...]:
     target = _resolve_json(path, "state.json")
     if not target.is_file():
         return ()
-    data = json.loads(target.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"warning: could not read inbox state {target}: {exc}", file=sys.stderr)
+        return ()
     if not isinstance(data, dict) or not isinstance(data.get("pending"), list):
         return ()
     items: list[ActionItem] = []
@@ -327,7 +346,11 @@ def _load_fresh_cards(path: Path, day: dt.date, max_age_days: int) -> dict | Non
     target = _resolve_json(path, "cards.json")
     if not target.is_file():
         return None
-    saved = json.loads(target.read_text(encoding="utf-8"))
+    try:
+        saved = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"warning: could not read cards file {target}: {exc}", file=sys.stderr)
+        return None
     if not isinstance(saved, dict) or not isinstance(saved.get("day"), str):
         return None
     try:
@@ -510,7 +533,7 @@ def distill(data: BriefInput, llm: str | None, model: str) -> Brief:
 
 def _format_ago(when: str, now: dt.datetime) -> str:
     try:
-        parsed = dt.datetime.fromisoformat(when.replace("Z", "+00:00"))
+        parsed = parse_iso(when)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=now.tzinfo or dt.timezone.utc)
         return ago(parsed.isoformat(), now)
@@ -749,7 +772,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{len(brief.picks)} picks ({mode})"
         )
         return 0
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, http.client.HTTPException) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

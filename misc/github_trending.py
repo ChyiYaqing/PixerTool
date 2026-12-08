@@ -10,16 +10,22 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import http.client
 import json
+import os
 import re
 import shutil
 import sys
+import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Callable, Optional
 
 from daily_english import CHROME, render
 
 TRENDING = "https://github.com/trending?since=daily"
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 LLM = "http://localhost:8080"
 MODEL = "qwen4-35b-a3b"
 OLLAMA_MODEL = "gemma4:12b"
@@ -38,10 +44,16 @@ ASK = ("用简体中文介绍这个项目：tagline 一句话说清它是什么�
        "points 2–3 条亮点或用途（每条不超过 28 字）。")
 
 
-def get(url: str, headers: dict | None = None, data: bytes | None = None, timeout: float = 30) -> bytes:
+def get(url: str, headers: Optional[dict] = None, data: Optional[bytes] = None, timeout: float = 30) -> bytes:
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme: {scheme!r}")
     request = urllib.request.Request(url, data, {"User-Agent": "pixer-trending", **(headers or {})})
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read()
+        payload = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(payload) > MAX_RESPONSE_BYTES:
+        raise ValueError(f"response from {url} exceeded {MAX_RESPONSE_BYTES} bytes")
+    return payload
 
 
 def text(fragment: str) -> str:
@@ -95,13 +107,25 @@ def chat(llm: str, model: str, system: str, user: str, schema: dict, temperature
     base = llm.rstrip("/")
     endpoint = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
     reply = get(endpoint, {"Content-Type": "application/json"}, json.dumps(body).encode(), timeout)
-    return json.loads(json.loads(reply)["choices"][0]["message"]["content"])
+    parsed = json.loads(reply)
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM server did not return a JSON object")
+    choices = parsed.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        error = parsed.get("error")
+        raise ValueError(f"LLM server returned no choices ({error})" if error else "LLM server returned no choices")
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise ValueError("LLM server returned empty or non-text message content")
+    return json.loads(content)
 
 
 def summarise(readme_text: str, llm: str, model: str) -> dict:
     # Without the schema the model tends to critique the README instead of describing the project.
     summary = chat(llm, model, SYSTEM, f"<readme>\n{readme_text}\n</readme>\n\n{ASK}", SCHEMA)
-    if not isinstance(summary.get("tagline"), str) or not isinstance(summary.get("points"), list):
+    if not isinstance(summary, dict) or not isinstance(summary.get("tagline"), str) \
+            or not isinstance(summary.get("points"), list) or not all(isinstance(p, str) for p in summary["points"]):
         raise ValueError("the model's reply does not match the schema")
     points = [p.strip() for p in summary["points"][:3] if p.strip()]
     if not summary["tagline"].strip() or not points:
@@ -111,7 +135,7 @@ def summarise(readme_text: str, llm: str, model: str) -> dict:
 
 def card_page(repo: dict, rank: int, total: int, day: dt.date, model: str) -> str:
     owner, name = repo["name"].split("/", 1)
-    size = min(120, int(1690 / (len(name) * 0.56)))  # a long name shrinks to stay on one line
+    size = min(120, int(1690 / (max(len(name), 1) * 0.56)))  # a long name shrinks to stay on one line
     summary = repo.get("summary")
     if summary:
         tagline = html.escape(summary["tagline"])
@@ -153,8 +177,27 @@ def card_page(repo: dict, rank: int, total: int, day: dt.date, model: str) -> st
     </body></html>"""
 
 
+def write_card_set(
+    directory: Path,
+    pages: list[str],
+    metadata: dict,
+    chrome: str,
+    render_fn: Callable[[str, Path, str], None] = render,
+) -> None:
+    """Render numbered card PNGs and cards.json into a staging folder, then swap it into directory."""
+    target = directory.resolve()
+    fresh = target.with_name(target.name + ".new")
+    shutil.rmtree(fresh, ignore_errors=True)
+    fresh.mkdir(parents=True)
+    for rank, page in enumerate(pages, 1):
+        render_fn(page, fresh / f"{rank:02}.png", chrome)
+    (fresh / "cards.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=1), encoding="utf-8")
+    swap_in(fresh, target)
+
+
 def prepare(directory: Path, llm: str, model: str, chrome: str, day: dt.date) -> list[dict]:
-    repos = parse_trending(get(TRENDING).decode("utf-8"))[:COUNT]
+    repos = parse_trending(get(TRENDING).decode("utf-8", "replace"))[:COUNT]
     for repo in repos:
         try:
             repo["summary"] = summarise(readme(repo["name"]), llm, model)
@@ -163,28 +206,23 @@ def prepare(directory: Path, llm: str, model: str, chrome: str, day: dt.date) ->
             # reply) costs that project its summary, not the day its cards.
             print(f"{repo['name']}: no summary ({exc})", file=sys.stderr)
     # Render into a fresh folder, then swap it in, so a failed run keeps the last good cards.
-    fresh = directory.with_name(directory.name + ".new")
-    shutil.rmtree(fresh, ignore_errors=True)
-    fresh.mkdir(parents=True)
-    for rank, repo in enumerate(repos, 1):
-        render(card_page(repo, rank, len(repos), day, model), fresh / f"{rank:02}.png", chrome)
-    (fresh / "cards.json").write_text(
-        json.dumps({"day": day.isoformat(), "repos": repos}, ensure_ascii=False, indent=1), encoding="utf-8")
-    swap_in(fresh, directory)
+    pages = [card_page(repo, rank, len(repos), day, model) for rank, repo in enumerate(repos, 1)]
+    write_card_set(directory, pages, {"day": day.isoformat(), "repos": repos}, chrome, render)
     return repos
 
 
 def swap_in(fresh: Path, directory: Path) -> None:
     """Replace directory with fresh; if the swap fails, put the old directory back."""
-    old = directory.with_name(directory.name + ".old")
+    target = directory.resolve()
+    old = target.with_name(target.name + ".old")
     shutil.rmtree(old, ignore_errors=True)
-    if directory.exists():
-        directory.rename(old)
+    if target.exists():
+        target.rename(old)
     try:
-        fresh.rename(directory)
+        fresh.rename(target)
     except OSError:
         if old.exists():
-            old.rename(directory)
+            old.rename(target)
         raise
     shutil.rmtree(old, ignore_errors=True)
 
@@ -194,8 +232,20 @@ def next_card(directory: Path) -> Path:
     if not cards:
         raise RuntimeError(f"no cards in {directory}; run prepare first")
     pointer = directory / "next"
-    index = int(pointer.read_text()) % len(cards) if pointer.is_file() else 0
-    pointer.write_text(str((index + 1) % len(cards)))
+    index = 0
+    if pointer.is_file():
+        try:
+            index = int(pointer.read_text(encoding="utf-8").strip()) % len(cards)
+        except ValueError:
+            index = 0
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=pointer.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as sink:
+            sink.write(str((index + 1) % len(cards)))
+        os.replace(tmp, pointer)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     return cards[index]
 
 
@@ -232,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         for rank, repo in enumerate(prepare(args.directory, llm, model, args.chrome, dt.date.today()), 1):
             print(f"{rank:2} {repo['name']}: {repo.get('summary', {}).get('tagline', '(no summary)')}")
         return 0
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, http.client.HTTPException) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
