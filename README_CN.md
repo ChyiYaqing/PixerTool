@@ -205,6 +205,7 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 | `radar.py` | 某地上空的实时航班（默认东京成田），数据来自 adsb.fi 的公开 ADS-B 数据，画在静止的海岸线地图上；局部刷新固件下每次只移动一架飞机，约 0.7 秒、10 KB 一小块 |
 | `claude_sessions.py` | 本机 Claude Code 会话正在做什么：上方列出其他会话，下方逐行显示正在跟随的会话的提问、工具调用和回复 |
 | `agent_board.py` | 跨 Claude Code、Antigravity 与 Codex 的等待优先看板：顶部突出显示正在等你回复的 Agent（等了多久、问了什么），下方紧凑列出其余会话 |
+| `celestial.py` | 离线铜版风格观星历与 3D 物理月相仪（二十四节气星盘、实时亮星星空、太阳高度曲线与七日月相）；默认搭配 `firmware="partial"` 与 `--dither bayer`，每分钟仅局部刷新右侧小矩形而不扰动左侧月球（支持 `--eink-preview` 与 `--contact-sheet`） |
 
 在 partial 固件上，每次重画只发送一个包住全部变化的对齐矩形，比如变化的数字，跨午夜时还包括日期。
 

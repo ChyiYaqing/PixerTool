@@ -310,6 +310,7 @@ first picture without sending it.
 | `radar.py` | Live flights around a place (Narita by default) from adsb.fi's open ADS-B data, on a still coastline map; each update moves one plane, about 0.7 s a 10 KB rectangle on partial firmware |
 | `claude_sessions.py` | What the Claude Code sessions on this computer are doing: the other sessions above, and the followed session's prompts, tool calls and replies, a line each |
 | `agent_board.py` | Waiting-first board across Claude Code, Antigravity, and Codex sessions on this computer: puts the agent waiting for your reply (how long and what it asks) on top, with remaining sessions in a compact list below |
+| `celestial.py` | Offline engraved astronomical ephemeris and 3D lunar orrery (24 Chinese solar terms, real bright stars, solar altitude curve, and 7-day lunar cycle); pairs `firmware="partial"` with `--dither bayer` so minute updates send a small right-column rectangle without disturbing the shaded moon (`--eink-preview`, `--contact-sheet`) |
 
 On partial firmware each redraw sends an aligned rectangle around everything
 that changed, such as the digits and, at midnight, the date.
