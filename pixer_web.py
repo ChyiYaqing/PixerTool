@@ -7,6 +7,7 @@ import argparse
 import io
 import ipaddress
 import json
+import signal
 import socket
 import sys
 import tempfile
@@ -15,13 +16,14 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 from urllib.parse import parse_qs, urlsplit
 
 import pixer_upload as pixer
 
 DEFAULT_WEB_PORT = 8000
 MAX_UPLOAD = 50 * 1024 * 1024
-FITS = ("cover", "contain")
+FITS = pixer.FITS
 READ_TIMEOUT = 30.0
 UPLOAD_DEADLINE = 120.0
 
@@ -93,7 +95,7 @@ send.addEventListener("click", async () => {
 """
 
 
-def image_problem(data: bytes) -> str | None:
+def image_problem(data: bytes) -> Optional[str]:
     """Accept only JPEG and PNG, so ffmpeg never probes playlists or other formats."""
     if data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n"):
         return None
@@ -208,15 +210,18 @@ class UploadHandler(BaseHTTPRequestHandler):
         """Read the photo, giving up after UPLOAD_DEADLINE however steadily it trickles in."""
         deadline = time.monotonic() + UPLOAD_DEADLINE
         body = bytearray()
-        while len(body) < length:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise socket.timeout("upload deadline passed")
-            self.connection.settimeout(min(self.timeout, remaining))
-            chunk = self.rfile.read1(min(length - len(body), 64 * 1024))
-            if not chunk:
-                break
-            body.extend(chunk)
+        try:
+            while len(body) < length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("upload deadline passed")
+                self.connection.settimeout(min(self.timeout, remaining))
+                chunk = self.rfile.read1(min(length - len(body), 64 * 1024))
+                if not chunk:
+                    break
+                body.extend(chunk)
+        finally:
+            self.connection.settimeout(self.timeout)
         return bytes(body)
 
     def send_to_frame(self, image: bytes, fit: str) -> tuple[HTTPStatus, str]:
@@ -258,7 +263,7 @@ class PixerWebServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(
-        self, address: tuple[str, int], frame_host: str, frame_port: int, min_battery: int | None = None
+        self, address: tuple[str, int], frame_host: str, frame_port: int, min_battery: Optional[int] = None
     ) -> None:
         super().__init__(address, UploadHandler)
         self.frame_host = frame_host
@@ -300,7 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         host = args.host or find_frame(args.port)
@@ -312,11 +317,24 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Sending photos to the Pixer frame at {host}:{args.port}")
     print(f"On a phone on the same network, open http://{address}:{args.web_port}")
     print("Press Ctrl-C to stop.", flush=True)
-    with server:
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            print("\nstopped")
+    previous_sigterm = None
+    install_sigterm = hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread()
+    if install_sigterm:
+        def _stop(_signum, _frame) -> None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        previous_sigterm = signal.signal(signal.SIGTERM, _stop)
+    try:
+        with server:
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                print("\nstopped")
+            with server.frame_lock:
+                pass
+    finally:
+        if install_sigterm and previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm)
     return 0
 
 

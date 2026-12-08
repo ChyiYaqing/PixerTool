@@ -1,10 +1,12 @@
 import http.client
 import io
 import json
+import signal
 import sys
 import tempfile
 import threading
 import time
+import typing
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -44,13 +46,16 @@ class WebUploadTests(unittest.TestCase):
         self.mocks["build_payload"].side_effect = build
         self.mocks["upload_payload"].return_value = b"#end1#"
 
+        log_patch = unittest.mock.patch.object(pixer_web.UploadHandler, "log_message")
+        log_patch.start()
+        self.addCleanup(log_patch.stop)
         self.server = pixer_web.PixerWebServer(("127.0.0.1", 0), "10.0.0.5", 6000)
-        self.server.RequestHandlerClass.log_message = lambda *args: None
         thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
         )
         thread.start()
         self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join, 5)
         self.addCleanup(self.server.shutdown)
 
     def request(self, method, path, body=None, headers=None):
@@ -293,11 +298,54 @@ class WebUploadTests(unittest.TestCase):
         allowed = [
             {},
             {"Origin": f"http://127.0.0.1:{port}"},
+            {"Host": f"localhost:{port}", "Origin": f"http://localhost:{port}"},
+            {"Host": f"[::1]:{port}", "Origin": f"http://[::1]:{port}"},
             {"Host": f"pixer-mac.local:{port}", "Origin": f"http://pixer-mac.local:{port}"},
         ]
         for headers in allowed:
             with self.subTest(headers=headers):
                 self.assertEqual(self.post(headers=headers)[0], 200)
+
+    def test_same_site_rejects_scheme_mismatch_and_local_suffix_spoof(self):
+        port = self.server.server_address[1]
+        for headers in (
+            {"Host": f"127.0.0.1:{port}", "Origin": f"https://127.0.0.1:{port}"},
+            {"Host": f"evil.local.example.com:{port}"},
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.post(headers=headers)[0], 403)
+
+    def test_invalid_content_length_and_truncated_body_return_400_and_free_lock(self):
+        for bad in ("abc", "-5"):
+            with self.subTest(length=bad):
+                status, _ = self.post(b"", headers={"Content-Length": bad})
+                self.assertEqual(status, 400)
+        connection = self.raw_connection()
+        connection.putrequest("POST", "/upload")
+        connection.putheader("Content-Length", "100")
+        connection.endheaders(JPEG)
+        connection.sock.shutdown(1)  # SHUT_WR: EOF after fewer bytes than Content-Length
+        response = connection.getresponse()
+        self.assertEqual(response.status, 400)
+        self.assertIn("did not arrive completely", json.loads(response.read())["message"])
+        self.assertEqual(self.post()[0], 200)
+
+    def test_read_body_restores_socket_timeout_after_reading(self):
+        handler = pixer_web.UploadHandler.__new__(pixer_web.UploadHandler)
+        handler.timeout = 30.0
+        handler.connection = unittest.mock.MagicMock()
+        handler.rfile = io.BytesIO(JPEG)
+        with unittest.mock.patch.object(pixer_web, "UPLOAD_DEADLINE", 0.5):
+            data = handler.read_body(len(JPEG))
+        self.assertEqual(data, JPEG)
+        self.assertEqual(handler.connection.settimeout.call_args_list[-1].args, (30.0,))
+
+    def test_battery_read_failure_returns_502(self):
+        self.server.min_battery = 20
+        with unittest.mock.patch.object(pixer, "read_battery", side_effect=pixer.PixerError("unreachable")):
+            status, result = self.post()
+        self.assertEqual((status, result["ok"]), (502, False))
+        self.mocks["upload_payload"].assert_not_called()
 
 
 class StartupTests(unittest.TestCase):
@@ -345,6 +393,33 @@ class StartupTests(unittest.TestCase):
             server.return_value.serve_forever.side_effect = KeyboardInterrupt
             self.run_main(["--host", "10.1.7.102", "--min-battery", "20"])
         server.assert_called_once_with(("0.0.0.0", 8000), "10.1.7.102", 6000, 20)
+
+    def test_sigterm_shuts_down_and_restores_handler(self):
+        before = signal.getsignal(signal.SIGTERM)
+        server_instance = unittest.mock.MagicMock()
+        server_instance.__enter__.return_value = server_instance
+        shut_down = threading.Event()
+        server_instance.shutdown.side_effect = shut_down.set
+
+        def serve():
+            handler = signal.getsignal(signal.SIGTERM)
+            handler(signal.SIGTERM, None)
+            self.assertTrue(shut_down.wait(2))
+
+        server_instance.serve_forever.side_effect = serve
+        with unittest.mock.patch.object(pixer_web, "PixerWebServer", return_value=server_instance), \
+                unittest.mock.patch.object(pixer, "local_source_address", return_value="10.1.7.18"):
+            status, _, _ = self.run_main(["--host", "10.1.7.102"])
+        self.assertEqual(status, 0)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+        server_instance.frame_lock.__enter__.assert_called_once()
+        self.assertEqual(typing.get_type_hints(pixer_web.main)["return"], int)
+
+    def test_port_bind_failure_exits_1(self):
+        with unittest.mock.patch.object(pixer_web, "PixerWebServer", side_effect=OSError("address in use")):
+            status, _, err = self.run_main(["--host", "10.1.7.102"])
+        self.assertEqual(status, 1)
+        self.assertIn("address in use", err)
 
 
 if __name__ == "__main__":
