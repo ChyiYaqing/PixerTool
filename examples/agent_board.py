@@ -31,8 +31,8 @@ DEFAULT_CODEX = Path.home() / ".codex" / "sessions"
 DEFAULT_ACTIVE = timedelta(minutes=15)
 TAIL = 2 << 20
 
-MAX_ROWS_WITH_HERO = 7
-MAX_ROWS_NO_HERO = 12
+MAX_ROWS_WITH_HERO = 5
+MAX_ROWS_NO_HERO = 8
 MARGIN = 72
 
 AGENT_CLAUDE = "Claude Code"
@@ -44,7 +44,44 @@ AGENT_SHORT = {
     AGENT_CODEX: "Codex",
 }
 
+PIXEL_PETS: dict[str, tuple[str, ...]] = {
+    AGENT_CLAUDE: (
+        "..##########..",
+        ".############.",
+        ".###E####E###.",
+        ".###E####E###.",
+        "##############",
+        "##############",
+        ".############.",
+        ".############.",
+        "..#.#....#.#..",
+        "..#.#....#.#..",
+    ),
+    AGENT_CODEX: (
+        ".##........##.",
+        ".#E#......#E#.",
+        ".############.",
+        "##############",
+        "##############",
+        "##############",
+        ".############.",
+        "..###....###..",
+    ),
+    AGENT_ANTIGRAVITY: (
+        "......##......",
+        ".....####.....",
+        "....######....",
+        "..##########..",
+        "##############",
+        "..##########..",
+        "....######....",
+        ".....####.....",
+        "......##......",
+    ),
+}
+
 _FRAC_RE = re.compile(r"\.(\d+)")
+_MODEL_DATE_RE = re.compile(r"-(?:20\d{6}|20\d{2}-\d{2}-\d{2})$")
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _MD_HEADING_RE = re.compile(r"(?:^|\s)#{1,6}\s+")
@@ -52,6 +89,14 @@ _MD_BOLD_RE = re.compile(r"(\*\*|__)(.+?)\1")
 _GENERIC_DIRS = frozenset({"src", "tests", "test", "examples", "docs", "lib", "pkg", "cmd", "app", "scripts"})
 _CONTAINER_DIRS = frozenset({"", "/", "Users", "home", "work", "github", "projects", "repos", "workspace", "tmp", "var"})
 _CODEX_SKIP_PREFIXES = ("# AGENTS.md", "<user_action>", "<environment_context>")
+
+
+@dataclass(frozen=True)
+class SessionMetrics:
+    model: str = ""
+    context_tokens: Optional[int] = None
+    context_window: Optional[int] = None
+    cache_hit_rate: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +110,8 @@ class AgentSession:
     tool: str
     message: str
     updated: datetime
+    metrics: SessionMetrics = SessionMetrics()
+    subagents: int = 0
 
 
 @dataclass(frozen=True)
@@ -77,6 +124,10 @@ class Hero:
     message: str
     needs_input: bool
     extra_waiting: int
+    model: str = ""
+    metrics_text: str = ""
+    context_ratio: Optional[float] = None
+    subagents: int = 0
 
 
 @dataclass(frozen=True)
@@ -88,6 +139,10 @@ class Row:
     project: str
     summary: str
     right: str
+    agent_kind: str = ""
+    model: str = ""
+    metrics_text: str = ""
+    subagents: int = 0
 
 
 @dataclass(frozen=True)
@@ -115,6 +170,47 @@ class _Transcript:
     input_call_id: str = ""
     async_question: str = ""
     ag_pending: list[str] = field(default_factory=list)
+    model: str = ""
+    context_tokens: Optional[int] = None
+    context_window: Optional[int] = None
+    prompt_total: int = 0
+    cache_read_total: int = 0
+    thread_id: str = ""
+    parent_thread_id: str = ""
+
+
+@dataclass
+class _ClaudeTracked:
+    session: cs.Session
+    model: str = ""
+    context_tokens: Optional[int] = None
+    context_window: Optional[int] = None
+    prompt_total: int = 0
+    cache_read_total: int = 0
+
+
+def _nonneg_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if value > 0 else 0
+
+
+def _build_metrics(
+    model: str,
+    context_tokens: Optional[int],
+    context_window: Optional[int],
+    prompt_total: int,
+    cache_read_total: int,
+) -> SessionMetrics:
+    rate: Optional[float] = None
+    if prompt_total > 0:
+        rate = min(1.0, max(0.0, cache_read_total / prompt_total))
+    return SessionMetrics(
+        model=model,
+        context_tokens=context_tokens,
+        context_window=context_window,
+        cache_hit_rate=rate,
+    )
 
 
 def _line(text: str) -> str:
@@ -255,6 +351,9 @@ def _read_transcript(
             tracked.input_call_id = ""
             tracked.async_question = ""
             tracked.ag_pending.clear()
+            tracked.context_tokens = None
+            tracked.prompt_total = 0
+            tracked.cache_read_total = 0
             fh.seek(tail_start)
             fh.readline()
             tracked.offset = fh.tell()
@@ -272,7 +371,66 @@ def _read_transcript(
             continue
 
 
-def _claude_to_agent(session: cs.Session) -> AgentSession:
+def _apply_claude_telemetry(tracked: _ClaudeTracked, entry: dict) -> None:
+    if entry.get("type") != "assistant" or entry.get("isSidechain"):
+        return
+    msg = entry.get("message")
+    if not isinstance(msg, dict):
+        return
+    model = msg.get("model")
+    if isinstance(model, str) and model.strip():
+        tracked.model = model.strip()
+    usage = msg.get("usage")
+    if isinstance(usage, dict):
+        inp = _nonneg_int(usage.get("input_tokens"))
+        cread = _nonneg_int(usage.get("cache_read_input_tokens"))
+        cwrite = _nonneg_int(usage.get("cache_creation_input_tokens"))
+        turn_ctx = inp + cread + cwrite
+        if turn_ctx > 0:
+            tracked.context_tokens = turn_ctx
+            tracked.prompt_total += turn_ctx
+            tracked.cache_read_total += cread
+
+
+def _read_claude(tracked: _ClaudeTracked) -> None:
+    session = tracked.session
+    with session.path.open("rb") as transcript:
+        transcript.seek(session.offset)
+        data = transcript.read()
+    end = data.rfind(b"\n") + 1
+    session.offset += end
+    for raw in data[:end].split(b"\n"):
+        if not raw:
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        _apply_claude_telemetry(tracked, entry)
+        try:
+            cs.apply(session, entry)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+
+
+def _count_claude_subagents(path: Path, now: datetime, active: timedelta) -> int:
+    sub_dir = path.parent / path.stem / "subagents"
+    if not sub_dir.is_dir():
+        return 0
+    count = 0
+    for sub in sub_dir.rglob("*.jsonl"):
+        try:
+            if now - datetime.fromtimestamp(sub.stat().st_mtime) <= active:
+                count += 1
+        except OSError:
+            continue
+    return count
+
+
+def _claude_to_agent(tracked: _ClaudeTracked, subagents: int = 0) -> AgentSession:
+    session = tracked.session
     last_text = ""
     last_prompt = ""
     first_prompt = ""
@@ -319,12 +477,20 @@ def _claude_to_agent(session: cs.Session) -> AgentSession:
         tool=tool,
         message=message,
         updated=session.updated,
+        metrics=_build_metrics(
+            tracked.model,
+            tracked.context_tokens,
+            tracked.context_window,
+            tracked.prompt_total,
+            tracked.cache_read_total,
+        ),
+        subagents=subagents,
     )
 
 
 def poll_claude(
     projects: Path,
-    known: dict[Path, cs.Session],
+    known: dict[Path, _ClaudeTracked],
     now: datetime,
     active: timedelta = DEFAULT_ACTIVE,
 ) -> list[AgentSession]:
@@ -341,15 +507,16 @@ def poll_claude(
             if now - changed > active:
                 continue
             seen_paths.add(path)
-            if path not in known or stat.st_size < known[path].offset:
-                known[path] = cs.Session(path, changed, cs._first_line(path, stat.st_size))
-            cs.read(known[path])
+            if path not in known or stat.st_size < known[path].session.offset:
+                known[path] = _ClaudeTracked(cs.Session(path, changed, cs._first_line(path, stat.st_size)))
+            tracked = known[path]
+            _read_claude(tracked)
         except OSError:
             continue
-        session = known[path]
-        if now - session.updated > active:
+        if now - tracked.session.updated > active:
             continue
-        sessions.append(_claude_to_agent(session))
+        subagents = _count_claude_subagents(path, now, active)
+        sessions.append(_claude_to_agent(tracked, subagents=subagents))
     for stale in list(known):
         if stale not in seen_paths:
             del known[stale]
@@ -380,6 +547,16 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
         if at is not None:
             tracked.updated = at
     elif entry_type == "PLANNER_RESPONSE":
+        model = entry.get("model")
+        if isinstance(model, str) and model.strip():
+            tracked.model = model.strip()
+        inp = _nonneg_int(entry.get("input_tokens"))
+        cread = _nonneg_int(entry.get("cache_read_tokens"))
+        turn_ctx = inp + cread
+        if turn_ctx > 0:
+            tracked.context_tokens = turn_ctx
+            tracked.prompt_total += turn_ctx
+            tracked.cache_read_total += cread
         tool_calls = entry.get("tool_calls")
         if isinstance(tool_calls, list) and tool_calls:
             if not tracked.project:
@@ -490,6 +667,13 @@ def poll_antigravity(
                 tool=tracked.tool if tracked.state == "running" or tracked.needs_input else "",
                 message=tracked.message,
                 updated=tracked.updated,
+                metrics=_build_metrics(
+                    tracked.model,
+                    tracked.context_tokens,
+                    tracked.context_window,
+                    tracked.prompt_total,
+                    tracked.cache_read_total,
+                ),
             )
         )
     for stale in list(known):
@@ -521,7 +705,12 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
     at = _local(entry.get("timestamp", ""))
 
     if entry_type == "session_meta":
-        if payload.get("parent_thread_id"):
+        thread_id = payload.get("session_id") or payload.get("id") or ""
+        if isinstance(thread_id, str) and thread_id.strip():
+            tracked.thread_id = thread_id.strip()
+        parent_id = payload.get("parent_thread_id") or ""
+        if isinstance(parent_id, str) and parent_id.strip():
+            tracked.parent_thread_id = parent_id.strip()
             tracked.ignored = True
             return
         cwd = payload.get("cwd")
@@ -529,9 +718,18 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
             tracked.project = Path(cwd).name
         return
 
+    if entry_type in ("turn_context", "token_usage_record"):
+        model = payload.get("model")
+        if isinstance(model, str) and model.strip():
+            tracked.model = model.strip()
+        return
+
     ptype = payload.get("type")
     if entry_type == "event_msg":
         if ptype == "task_started":
+            ctx_win = _nonneg_int(payload.get("model_context_window"))
+            if ctx_win > 0:
+                tracked.context_window = ctx_win
             tracked.state = "thinking"
             tracked.needs_input = False
             tracked.tool = ""
@@ -539,6 +737,24 @@ def _apply_codex(tracked: _Transcript, entry: dict) -> None:
             tracked.async_question = ""
             if at is not None:
                 tracked.updated = at
+        elif ptype == "token_count":
+            info = payload.get("info")
+            if isinstance(info, dict):
+                ctx_win = _nonneg_int(info.get("model_context_window"))
+                if ctx_win > 0:
+                    tracked.context_window = ctx_win
+                last = info.get("last_token_usage")
+                if isinstance(last, dict):
+                    inp = _nonneg_int(last.get("input_tokens"))
+                    if inp > 0:
+                        tracked.context_tokens = inp
+                tot = info.get("total_token_usage")
+                if isinstance(tot, dict):
+                    tot_in = _nonneg_int(tot.get("input_tokens"))
+                    tot_cached = _nonneg_int(tot.get("cached_input_tokens"))
+                    if tot_in > 0:
+                        tracked.prompt_total = tot_in
+                        tracked.cache_read_total = min(tot_cached, tot_in)
         elif ptype == "task_complete":
             tracked.state = "waiting"
             tracked.input_call_id = ""
@@ -630,7 +846,8 @@ def poll_codex(
     if not sessions_root.is_dir():
         known.clear()
         return []
-    sessions: list[AgentSession] = []
+    candidates: list[_Transcript] = []
+    child_counts: dict[str, int] = {}
     seen_paths: set[Path] = set()
     for path in sessions_root.rglob("*.jsonl"):
         try:
@@ -645,25 +862,83 @@ def poll_codex(
             _read_transcript(tracked, _apply_codex, stat.st_size)
         except OSError:
             continue
+        if tracked.parent_thread_id:
+            child_counts[tracked.parent_thread_id] = child_counts.get(tracked.parent_thread_id, 0) + 1
+            continue
         if tracked.ignored or not tracked.seen_any or now - tracked.updated > active:
             continue
-        sessions.append(
-            AgentSession(
-                agent=AGENT_CODEX,
-                key=f"codex:{path}",
-                project=tracked.project,
-                title=tracked.title,
-                state=tracked.state,
-                needs_input=tracked.needs_input,
-                tool=tracked.tool if tracked.state == "running" or tracked.needs_input else "",
-                message=tracked.message,
-                updated=tracked.updated,
-            )
+        candidates.append(tracked)
+    sessions = [
+        AgentSession(
+            agent=AGENT_CODEX,
+            key=f"codex:{tracked.path}",
+            project=tracked.project,
+            title=tracked.title,
+            state=tracked.state,
+            needs_input=tracked.needs_input,
+            tool=tracked.tool if tracked.state == "running" or tracked.needs_input else "",
+            message=tracked.message,
+            updated=tracked.updated,
+            metrics=_build_metrics(
+                tracked.model,
+                tracked.context_tokens,
+                tracked.context_window,
+                tracked.prompt_total,
+                tracked.cache_read_total,
+            ),
+            subagents=child_counts.get(tracked.thread_id, 0) if tracked.thread_id else 0,
         )
+        for tracked in candidates
+    ]
     for stale in list(known):
         if stale not in seen_paths:
             del known[stale]
     return sessions
+
+
+def format_tokens(count: int) -> str:
+    value = max(0, int(count))
+    if value < 1000:
+        return str(value)
+    if value < 10_000:
+        return f"{value / 1000:.1f}K"
+    if value < 1_000_000:
+        return f"{value / 1000:.0f}K"
+    return f"{value / 1_000_000:.1f}M"
+
+
+def short_model(model: str) -> str:
+    name = model.strip()
+    if not name:
+        return ""
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    return _MODEL_DATE_RE.sub("", name)
+
+
+def context_ratio(metrics: SessionMetrics) -> Optional[float]:
+    if (
+        metrics.context_tokens is None
+        or metrics.context_window is None
+        or metrics.context_tokens <= 0
+        or metrics.context_window <= 0
+        or metrics.context_tokens > metrics.context_window
+    ):
+        return None
+    return metrics.context_tokens / metrics.context_window
+
+
+def format_metrics(metrics: SessionMetrics) -> str:
+    parts: list[str] = []
+    if metrics.context_tokens is not None and metrics.context_tokens > 0:
+        ratio = context_ratio(metrics)
+        if ratio is not None:
+            parts.append(f"ctx {format_tokens(metrics.context_tokens)} ({round(ratio * 100)}%)")
+        else:
+            parts.append(f"ctx {format_tokens(metrics.context_tokens)}")
+    if metrics.cache_hit_rate is not None:
+        parts.append(f"cache {round(metrics.cache_hit_rate * 100)}%")
+    return " · ".join(parts)
 
 
 def format_wait(delta: timedelta) -> str:
@@ -714,6 +989,10 @@ def _row_for(session: AgentSession, now: datetime) -> Row:
         project=session.project,
         summary=summary,
         right=right,
+        agent_kind=session.agent,
+        model=short_model(session.metrics.model),
+        metrics_text=format_metrics(session.metrics),
+        subagents=session.subagents,
     )
 
 
@@ -734,6 +1013,10 @@ def build_board(sessions: list[AgentSession], now: datetime) -> Board:
             message=hero_session.message,
             needs_input=hero_session.needs_input,
             extra_waiting=max(0, len(waiting) - 1),
+            model=short_model(hero_session.metrics.model),
+            metrics_text=format_metrics(hero_session.metrics),
+            context_ratio=context_ratio(hero_session.metrics),
+            subagents=hero_session.subagents,
         )
 
     other_waiting = sorted(
@@ -780,7 +1063,7 @@ class Monitor:
         self.antigravity = antigravity
         self.codex = codex
         self.active = active
-        self.claude_known: dict[Path, cs.Session] = {}
+        self.claude_known: dict[Path, _ClaudeTracked] = {}
         self.antigravity_known: dict[Path, _Transcript] = {}
         self.codex_known: dict[Path, _Transcript] = {}
 
@@ -792,44 +1075,104 @@ class Monitor:
         )
 
 
-def _draw_rows(draw, rows: tuple[Row, ...], start_y: int, row_h: int, width: int, font_path) -> None:
-    from pixer.draw import clip, font
+def _draw_pet(draw, agent: str, x: int, y: int, cell: int, body_fill: int, eye_fill: int) -> None:
+    bitmap = PIXEL_PETS.get(agent)
+    if not bitmap:
+        return
+    box_w, box_h = 14 * cell, 10 * cell
+    cols, rows = len(bitmap[0]), len(bitmap)
+    ox = x + (box_w - cols * cell) // 2
+    oy = y + (box_h - rows * cell) // 2
+    for row_idx, line in enumerate(bitmap):
+        py = oy + row_idx * cell
+        for col_idx, ch in enumerate(line):
+            if ch == "#":
+                fill = body_fill
+            elif ch == "E":
+                fill = eye_fill
+            else:
+                continue
+            px = ox + col_idx * cell
+            draw.rectangle((px, py, px + cell - 1, py + cell - 1), fill=fill)
 
-    row_font = font(36, font_path)
-    pill_font = font(32, font_path)
+
+def _draw_rows(draw, rows: tuple[Row, ...], start_y: int, row_h: int, width: int, get_font) -> None:
+    from pixer.draw import clip
+
+    pill_font = get_font(26)
+    id_font = get_font(34)
+    tag_font = get_font(30)
+    detail_font = get_font(30)
+    metrics_font = get_font(26)
+
+    pill_x0 = MARGIN + 56
+    pill_w = 248
+    pill_x1 = pill_x0 + pill_w
+    id_x = pill_x1 + 18
+
     for idx, row in enumerate(rows):
         y = start_y + idx * row_h
-        text_y = y + (row_h - 42) // 2
+        line1_mid = y + 32
+        line2_mid = y + 78
+
+        pet_fill = 0 if (not row.waiting or row.status == "需要确认") else 112
+        _draw_pet(draw, row.agent_kind or row.agent, MARGIN, y + 17, cell=3, body_fill=pet_fill, eye_fill=255)
+
         if row.waiting:
-            pill_top = y + 8
-            pill_bottom = y + row_h - 10
-            draw.rounded_rectangle((MARGIN, pill_top, MARGIN + 224, pill_bottom), radius=8, fill=0)
+            draw.rounded_rectangle((pill_x0, y + 12, pill_x1, y + 52), radius=8, fill=0)
             draw.text(
-                (MARGIN + 112, (pill_top + pill_bottom) // 2),
-                clip(row.status, pill_font, 200),
+                ((pill_x0 + pill_x1) // 2, line1_mid),
+                clip(row.status, pill_font, pill_w - 20),
                 font=pill_font,
                 fill=255,
                 anchor="mm",
             )
         else:
-            draw.text((MARGIN, text_y), clip(row.status, row_font, 240), font=row_font, fill=64)
+            draw.rounded_rectangle((pill_x0, y + 12, pill_x1, y + 52), radius=8, fill=255, outline=64, width=2)
+            draw.text(
+                ((pill_x0 + pill_x1) // 2, line1_mid),
+                clip(row.status, pill_font, pill_w - 20),
+                font=pill_font,
+                fill=48,
+                anchor="mm",
+            )
 
-        draw.text((MARGIN + 260, text_y), clip(row.agent, row_font, 210), font=row_font, fill=64)
+        right_tag = f"{row.model} · {row.right}" if row.model else row.right
+        right_fill = 0 if row.waiting else 80
+        draw.text((width - MARGIN, line1_mid), right_tag, font=tag_font, fill=right_fill, anchor="rm")
+        right_w = int(tag_font.getlength(right_tag)) + 28
 
-        right_fill = 0 if row.waiting else 96
-        draw.text((width - MARGIN, text_y), row.right, font=row_font, fill=right_fill, anchor="ra")
-        right_w = int(row_font.getlength(row.right)) + 28
-        avail = (width - MARGIN - right_w) - (MARGIN + 485)
-        if avail > 60:
-            if row.project:
-                proj = clip(row.project, row_font, min(300, avail))
-                draw.text((MARGIN + 485, text_y), proj, font=row_font, fill=0)
-                proj_w = int(row_font.getlength(proj)) + 20
-                rem = avail - proj_w
-                if row.summary and rem > 60:
-                    draw.text((MARGIN + 485 + proj_w, text_y), clip(row.summary, row_font, rem), font=row_font, fill=96)
-            elif row.summary:
-                draw.text((MARGIN + 485, text_y), clip(row.summary, row_font, avail), font=row_font, fill=64)
+        cur_x = id_x
+        max_x = width - MARGIN - right_w
+        segments = [(row.agent, 0)]
+        if row.project:
+            segments.append((f" · {row.project}", 48))
+        if row.subagents > 0:
+            segments.append((f"  → {row.subagents} 子任务", 96))
+        for seg_text, seg_fill in segments:
+            avail = max_x - cur_x
+            if avail <= 36:
+                break
+            shown = clip(seg_text, id_font, avail)
+            if not shown:
+                break
+            draw.text((cur_x, line1_mid), shown, font=id_font, fill=seg_fill, anchor="lm")
+            cur_x += int(id_font.getlength(shown))
+
+        metrics_w = 0
+        if row.metrics_text:
+            draw.text((width - MARGIN, line2_mid), row.metrics_text, font=metrics_font, fill=96, anchor="rm")
+            metrics_w = int(metrics_font.getlength(row.metrics_text)) + 28
+
+        detail_avail = (width - MARGIN - metrics_w) - pill_x0
+        if row.summary and detail_avail > 40:
+            draw.text(
+                (pill_x0, line2_mid),
+                clip(row.summary, detail_font, detail_avail),
+                font=detail_font,
+                fill=64,
+                anchor="lm",
+            )
 
         if idx + 1 < len(rows):
             draw.line((MARGIN, y + row_h - 1, width - MARGIN, y + row_h - 1), fill=220, width=1)
@@ -842,74 +1185,164 @@ def render(args, board: Board):
     image, draw = canvas()
     width, height = SIZE
     font_path = getattr(args, "font", None)
+    fonts: dict[int, object] = {}
 
-    title_font = font(56, font_path)
-    meta_font = font(44, font_path)
-    draw.text((MARGIN, 40), "Agent 等待板", font=title_font, fill=0)
-    if board.waiting_count > 0:
-        header_right = f"{board.waiting_count} 等你回复 · {board.working_count} 运行中   {board.clock}"
-    elif board.working_count > 0:
-        header_right = f"{board.working_count} 运行中   {board.clock}"
-    else:
-        header_right = board.clock
-    draw.text((width - MARGIN, 48), header_right, font=meta_font, fill=0, anchor="ra")
-    draw.line((MARGIN, 128, width - MARGIN, 128), fill=0, width=3)
+    def get_font(size: int):
+        cached = fonts.get(size)
+        if cached is None:
+            cached = font(size, font_path)
+            fonts[size] = cached
+        return cached
 
-    if board.waiting_count == 0 and board.working_count == 0:
-        draw.text((width // 2, height // 2 - 28), "没有进行中的 Agent 会话", font=font(64, font_path), fill=80, anchor="mm")
+    header_mid = 76
+    draw.text((MARGIN, header_mid), "Agent 等待板", font=get_font(54), fill=0, anchor="lm")
+
+    clock_font = get_font(42)
+    draw.text((width - MARGIN, header_mid), board.clock, font=clock_font, fill=0, anchor="rm")
+    clock_w = int(clock_font.getlength(board.clock))
+
+    live_x1 = width - MARGIN - clock_w - 20
+    live_x0 = live_x1 - 88
+    draw.rounded_rectangle((live_x0, header_mid - 18, live_x1, header_mid + 18), radius=8, fill=0)
+    draw.text(((live_x0 + live_x1) // 2, header_mid), "LIVE", font=get_font(22), fill=255, anchor="mm")
+
+    total = board.waiting_count + board.working_count
+    summary_text = (
+        "空闲"
+        if total == 0
+        else f"{total} 个会话 · {board.waiting_count} 等你回复 · {board.working_count} 运行中"
+    )
+    draw.text((live_x0 - 26, header_mid), summary_text, font=get_font(34), fill=64, anchor="rm")
+    draw.line((MARGIN, 128, width - MARGIN, 128), fill=0, width=4)
+
+    if total == 0:
+        pet_cell = 4
+        pet_w = 14 * pet_cell
+        pet_gap = 40
+        pets = (AGENT_CLAUDE, AGENT_ANTIGRAVITY, AGENT_CODEX)
+        start_x = (width - (len(pets) * pet_w + (len(pets) - 1) * pet_gap)) // 2
+        for i, agent_kind in enumerate(pets):
+            _draw_pet(draw, agent_kind, start_x + i * (pet_w + pet_gap), height // 2 - 126, pet_cell, 80, 255)
+        draw.text((width // 2, height // 2 - 16), "没有进行中的 Agent 会话", font=get_font(60), fill=64, anchor="mm")
         draw.text(
-            (width // 2, height // 2 + 52),
+            (width // 2, height // 2 + 56),
             "监控 Claude Code · Antigravity · Codex",
-            font=font(36, font_path),
-            fill=128,
+            font=get_font(36),
+            fill=112,
             anchor="mm",
         )
         return image
 
+    card_x0 = MARGIN
+    card_x1 = width - MARGIN - 6
     if board.hero is not None:
         hero = board.hero
-        draw.rectangle((MARGIN, 152, width - MARGIN, 244), fill=0)
-        banner_font = font(44, font_path)
-        draw.text((width - MARGIN - 28, 198), hero.wait, font=banner_font, fill=255, anchor="rm")
+        card_y0, card_y1 = 148, 742
+        draw.rounded_rectangle((card_x0 + 6, card_y0 + 6, card_x1 + 6, card_y1 + 6), radius=18, fill=0)
+        draw.rounded_rectangle((card_x0, card_y0, card_x1, card_y1), radius=18, fill=255, outline=0, width=3)
+
+        header_y1 = 240
+        draw.rounded_rectangle((card_x0, card_y0, card_x1, header_y1), radius=18, fill=0)
+        draw.rectangle((card_x0, header_y1 - 18, card_x1, header_y1), fill=0)
+
+        banner_mid = (card_y0 + header_y1) // 2
+        _draw_pet(draw, hero.agent, card_x0 + 26, banner_mid - 20, cell=4, body_fill=255, eye_fill=0)
+
+        banner_font = get_font(42)
+        draw.text((card_x1 - 28, banner_mid), hero.wait, font=banner_font, fill=255, anchor="rm")
         wait_w = int(banner_font.getlength(hero.wait))
         tag = "需要确认" if hero.needs_input else "等你回复"
         banner_parts = [tag, hero.agent] + ([hero.project] if hero.project else [])
-        banner_left = clip("  ·  ".join(banner_parts), banner_font, width - 2 * MARGIN - 84 - wait_w)
-        draw.text((MARGIN + 28, 198), banner_left, font=banner_font, fill=255, anchor="lm")
+        banner_x = card_x0 + 26 + 56 + 22
+        banner_avail = (card_x1 - 28 - wait_w - 28) - banner_x
+        draw.text(
+            (banner_x, banner_mid),
+            clip("  ·  ".join(banner_parts), banner_font, banner_avail),
+            font=banner_font,
+            fill=255,
+            anchor="lm",
+        )
 
-        y = 266
+        telemetry_parts: list[str] = []
+        if hero.model:
+            telemetry_parts.append(hero.model)
+        if hero.metrics_text:
+            telemetry_parts.append(hero.metrics_text)
+        if hero.subagents > 0:
+            telemetry_parts.append(f"→ {hero.subagents} 个子任务")
+
+        if telemetry_parts or hero.context_ratio is not None:
+            strip_y1 = 300
+            strip_mid = (header_y1 + strip_y1) // 2
+            draw.rectangle((card_x0 + 3, header_y1, card_x1 - 3, strip_y1), fill=244)
+            draw.line((card_x0 + 3, strip_y1, card_x1 - 3, strip_y1), fill=210, width=1)
+
+            right_limit = card_x1 - 28
+            if hero.context_ratio is not None:
+                bar_w, bar_h = 200, 16
+                bar_x1 = card_x1 - 28
+                bar_x0 = bar_x1 - bar_w
+                bar_y0 = strip_mid - bar_h // 2
+                bar_y1 = bar_y0 + bar_h
+                draw.rectangle((bar_x0, bar_y0, bar_x1, bar_y1), fill=255, outline=0, width=2)
+                ratio = min(1.0, max(0.0, hero.context_ratio))
+                fill_w = round((bar_w - 6) * ratio)
+                if fill_w > 0:
+                    draw.rectangle((bar_x0 + 3, bar_y0 + 3, bar_x0 + 3 + fill_w - 1, bar_y1 - 3), fill=0)
+                right_limit = bar_x0 - 24
+
+            if telemetry_parts:
+                telemetry_font = get_font(30)
+                telemetry_avail = right_limit - (card_x0 + 30)
+                draw.text(
+                    (card_x0 + 30, strip_mid),
+                    clip("  ·  ".join(telemetry_parts), telemetry_font, telemetry_avail),
+                    font=telemetry_font,
+                    fill=48,
+                    anchor="lm",
+                )
+            y = 318
+        else:
+            y = 264
+
+        body_x = card_x0 + 30
+        body_w = (card_x1 - 30) - body_x
         body_text = hero.message or "等待你的下一步指令"
         if hero.title and hero.title != body_text:
-            sub_font = font(36, font_path)
-            draw.text((MARGIN, y), clip(hero.title, sub_font, width - 2 * MARGIN), font=sub_font, fill=80)
-            y += 54
+            sub_font = get_font(34)
+            draw.text((body_x, y), clip(f"You: {hero.title}", sub_font, body_w), font=sub_font, fill=80)
+            y += 50
 
-        body_font = font(50, font_path)
-        body_bottom = 700 if hero.extra_waiting > 0 else 772
-        max_lines = max(1, (body_bottom - y) // 66)
-        for idx, line in enumerate(wrap(body_text, body_font, width - 2 * MARGIN, max_lines=max_lines)):
-            draw.text((MARGIN, y + idx * 66), line, font=body_font, fill=0)
+        body_font = get_font(48)
+        line_h = 62
+        body_bottom = 668 if hero.extra_waiting > 0 else 724
+        max_lines = max(1, (body_bottom - y) // line_h)
+        for idx, line in enumerate(wrap(body_text, body_font, body_w, max_lines=max_lines)):
+            draw.text((body_x, y + idx * line_h), line, font=body_font, fill=0)
 
         if hero.extra_waiting > 0:
-            badge_font = font(32, font_path)
+            badge_font = get_font(30)
             badge = f"另有 {hero.extra_waiting} 个会话正在等你回复"
-            badge_w = int(badge_font.getlength(badge)) + 40
-            draw.rounded_rectangle((MARGIN, 716, MARGIN + badge_w, 768), radius=10, outline=64, width=2, fill=255)
-            draw.text((MARGIN + 20, 742), badge, font=badge_font, fill=0, anchor="lm")
+            badge_w = int(badge_font.getlength(badge)) + 36
+            draw.rounded_rectangle((body_x, 676, body_x + badge_w, 724), radius=10, outline=0, width=2, fill=255)
+            draw.text((body_x + 18, 700), badge, font=badge_font, fill=0, anchor="lm")
 
-        draw.line((MARGIN, 788, width - MARGIN, 788), fill=160, width=2)
-        draw.text((MARGIN, 804), "其他会话", font=font(34, font_path), fill=96)
+        draw.rounded_rectangle((card_x0, card_y0, card_x1, card_y1), radius=18, outline=0, width=3)
+
+        draw.text((MARGIN, 768), "其他会话", font=get_font(32), fill=96)
         if board.rows:
-            _draw_rows(draw, board.rows, 860, 68, width, font_path)
+            _draw_rows(draw, board.rows, 818, 108, width, get_font)
         else:
-            draw.text((MARGIN, 868), "没有其他活跃会话", font=font(36, font_path), fill=128)
+            draw.text((MARGIN, 826), "没有其他活跃会话", font=get_font(34), fill=128)
         return image
 
-    draw.rectangle((MARGIN, 156, width - MARGIN, 340), outline=160, width=2, fill=255)
-    draw.text((width // 2, 224), "暂无需要回复的 Agent", font=font(52, font_path), fill=64, anchor="mm")
-    draw.text((width // 2, 290), f"{board.working_count} 个正在后台工作", font=font(36, font_path), fill=112, anchor="mm")
-    draw.text((MARGIN, 376), "进行中的会话", font=font(34, font_path), fill=96)
-    _draw_rows(draw, board.rows, 436, 72, width, font_path)
+    draw.rounded_rectangle((card_x0 + 6, 154, card_x1 + 6, 324), radius=18, fill=0)
+    draw.rounded_rectangle((card_x0, 148, card_x1, 318), radius=18, fill=255, outline=0, width=3)
+    card_mid_x = (card_x0 + card_x1) // 2
+    draw.text((card_mid_x, 212), "暂无需要回复的 Agent", font=get_font(48), fill=48, anchor="mm")
+    draw.text((card_mid_x, 274), f"{board.working_count} 个正在后台工作", font=get_font(34), fill=96, anchor="mm")
+    draw.text((MARGIN, 348), "进行中的会话", font=get_font(32), fill=96)
+    _draw_rows(draw, board.rows, 400, 114, width, get_font)
     return image
 
 

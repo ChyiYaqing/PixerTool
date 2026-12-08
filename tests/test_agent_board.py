@@ -187,6 +187,80 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0].message, "结论 通过 见 pixer_upload.py")
 
+    def test_telemetry_and_subagent_counting(self) -> None:
+        session_path = self._path("telemetry")
+        write_jsonl(
+            session_path,
+            claude_prompt("加 telemetry", minute=0),
+            {
+                "type": "assistant",
+                "isSidechain": False,
+                "message": {
+                    "model": "claude-opus-5-5-20251101",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_read_input_tokens": 8000,
+                        "cache_creation_input_tokens": 1000,
+                    },
+                    "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pytest"}}],
+                },
+                "timestamp": iso(1),
+                "cwd": CWD,
+            },
+            {
+                "type": "assistant",
+                "isSidechain": True,
+                "message": {
+                    "model": "sidechain-ignored",
+                    "usage": {"input_tokens": 99999, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                    "content": [{"type": "text", "text": "side"}],
+                },
+                "timestamp": iso(1, 5),
+                "cwd": CWD,
+            },
+            claude_tool_result("t1", minute=2),
+        )
+        sub_dir = session_path.parent / session_path.stem / "subagents"
+        write_jsonl(sub_dir / "agent-a.jsonl", {"type": "user", "timestamp": iso(1)})
+        write_jsonl(sub_dir / "agent-b.jsonl", {"type": "user", "timestamp": iso(2)})
+        stale_sub = sub_dir / "agent-old.jsonl"
+        write_jsonl(stale_sub, {"type": "user", "timestamp": iso(0)})
+        old_ts = time.time() - 30 * 60
+        os.utime(stale_sub, (old_ts, old_ts))
+
+        sessions = ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=15))
+        self.assertEqual(len(sessions), 1)
+        s = sessions[0]
+        self.assertEqual(s.metrics.model, "claude-opus-5-5-20251101")
+        self.assertEqual(s.metrics.context_tokens, 10000)
+        self.assertIsNone(s.metrics.context_window)
+        self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 0.8, places=4)
+        self.assertEqual(s.subagents, 2)
+
+        # Incremental second turn accumulates cache rate and updates latest context_tokens
+        write_jsonl(
+            session_path,
+            {
+                "type": "assistant",
+                "isSidechain": False,
+                "message": {
+                    "model": "claude-opus-5-5-20251101",
+                    "usage": {
+                        "input_tokens": 500,
+                        "cache_read_input_tokens": 19500,
+                        "cache_creation_input_tokens": 0,
+                    },
+                    "content": [{"type": "text", "text": "完成"}],
+                },
+                "timestamp": iso(3),
+                "cwd": CWD,
+            },
+            claude_turn_end(minute=4),
+        )
+        s = ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=15))[0]
+        self.assertEqual(s.metrics.context_tokens, 20000)
+        self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 27500 / 30000, places=4)
+
 
 class AntigravityAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -397,6 +471,72 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(s.state, "thinking")
         self.assertFalse(s.needs_input)
 
+    def test_telemetry_extraction_and_tail_reset(self) -> None:
+        path = self._transcript("conv-metrics")
+        write_jsonl(
+            path,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": "分析性能", "created_at": iso(0)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 2000,
+                "cache_read_tokens": 8000,
+                "tool_calls": [{"name": "read_file", "args": {"Path": "/work/PixerTool/pixer_upload.py"}}],
+                "created_at": iso(1),
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": iso(1, 30)},
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 1000,
+                "cache_read_tokens": 19000,
+                "content": "分析完成",
+                "created_at": iso(2),
+            },
+        )
+        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        self.assertEqual(s.metrics.model, "gemini-4-neon-high")
+        self.assertEqual(s.metrics.context_tokens, 20000)
+        self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 27000 / 30000, places=4)
+
+        big = self._transcript("conv-metrics-big")
+        write_jsonl(
+            big,
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": "大文件", "created_at": iso(0)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 50000,
+                "cache_read_tokens": 0,
+                "tool_calls": [{"name": "read_file", "args": {"Path": "/work/PixerTool/README.md"}}],
+                "created_at": iso(0, 10),
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "y" * 600, "created_at": iso(0, 20)},
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "input_tokens": 1000,
+                "cache_read_tokens": 9000,
+                "content": "尾部结论",
+                "created_at": iso(2),
+            },
+        )
+        original_tail = ab.TAIL
+        ab.TAIL = 300
+        self.addCleanup(setattr, ab, "TAIL", original_tail)
+        sessions = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, {}, datetime.now())}
+        b = sessions["conv-metrics-big"]
+        self.assertEqual(b.metrics.model, "gemini-4-neon-high")
+        self.assertEqual(b.metrics.context_tokens, 10000)
+        self.assertAlmostEqual(b.metrics.cache_hit_rate or 0.0, 0.9, places=4)
+
 
 class CodexAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -598,6 +738,58 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertFalse(sessions[0].needs_input)
         self.assertEqual(sessions[0].message, "先停在这里")
 
+    def test_telemetry_and_child_subagents_counting(self) -> None:
+        parent_path = self._path("z_parent")
+        child_a = self._path("a_child1")
+        child_b = self._path("m_child2")
+        stale_child = self._path("b_child_old")
+
+        write_jsonl(
+            child_a,
+            {"timestamp": iso(0), "type": "session_meta", "payload": {"id": "c-1", "parent_thread_id": "parent-42", "cwd": CWD}},
+        )
+        write_jsonl(
+            child_b,
+            {"timestamp": iso(1), "type": "session_meta", "payload": {"id": "c-2", "parent_thread_id": "parent-42", "cwd": CWD}},
+        )
+        write_jsonl(
+            stale_child,
+            {"timestamp": iso(0), "type": "session_meta", "payload": {"id": "c-old", "parent_thread_id": "parent-42", "cwd": CWD}},
+        )
+        old_ts = time.time() - 30 * 60
+        os.utime(stale_child, (old_ts, old_ts))
+
+        write_jsonl(
+            parent_path,
+            {"timestamp": iso(0), "type": "session_meta", "payload": {"id": "parent-42", "cwd": CWD}},
+            {"timestamp": iso(0, 1), "type": "turn_context", "payload": {"model": "gpt-6.2-sol"}},
+            {"timestamp": iso(1), "type": "event_msg", "payload": {"type": "task_started", "model_context_window": 200000}},
+            {
+                "timestamp": iso(1, 30),
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "model_context_window": 200000,
+                        "last_token_usage": {"input_tokens": 182000},
+                        "total_token_usage": {"input_tokens": 400000, "cached_input_tokens": 376000},
+                    },
+                },
+            },
+            {"timestamp": iso(2), "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "准备好了"}},
+        )
+
+        # Two consecutive polls verify incremental known cache keeps child counts
+        for _ in range(2):
+            sessions = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))
+            self.assertEqual(len(sessions), 1)
+            s = sessions[0]
+            self.assertEqual(s.metrics.model, "gpt-6.2-sol")
+            self.assertEqual(s.metrics.context_tokens, 182000)
+            self.assertEqual(s.metrics.context_window, 200000)
+            self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 0.94, places=4)
+            self.assertEqual(s.subagents, 2)
+
 
 class MonitorIntegrationTests(unittest.TestCase):
     def test_monitor_combines_all_three_adapters(self) -> None:
@@ -632,6 +824,8 @@ class BoardLogicTests(unittest.TestCase):
         tool: str = "",
         message: str = "hi",
         minute: int = 0,
+        metrics: ab.SessionMetrics = ab.SessionMetrics(),
+        subagents: int = 0,
     ) -> ab.AgentSession:
         return ab.AgentSession(
             agent=agent,
@@ -643,7 +837,40 @@ class BoardLogicTests(unittest.TestCase):
             tool=tool,
             message=message,
             updated=local_dt(minute),
+            metrics=metrics,
+            subagents=subagents,
         )
+
+    def test_formatting_helpers(self) -> None:
+        self.assertEqual(ab.format_tokens(0), "0")
+        self.assertEqual(ab.format_tokens(999), "999")
+        self.assertEqual(ab.format_tokens(1200), "1.2K")
+        self.assertEqual(ab.format_tokens(9500), "9.5K")
+        self.assertEqual(ab.format_tokens(10_000), "10K")
+        self.assertEqual(ab.format_tokens(182_000), "182K")
+        self.assertEqual(ab.format_tokens(1_200_000), "1.2M")
+
+        self.assertEqual(ab.short_model("claude-opus-5-5-20251101"), "claude-opus-5-5")
+        self.assertEqual(ab.short_model("gpt-5-2025-11-01"), "gpt-5")
+        self.assertEqual(ab.short_model("models/gemini-4-neon-high"), "gemini-4-neon-high")
+        self.assertEqual(ab.short_model("gpt-6.2-sol"), "gpt-6.2-sol")
+        self.assertEqual(ab.short_model("   "), "")
+
+        full = ab.SessionMetrics(model="gpt-6.2-sol", context_tokens=182_000, context_window=200_000, cache_hit_rate=0.94)
+        self.assertAlmostEqual(ab.context_ratio(full) or 0.0, 0.91, places=4)
+        self.assertEqual(ab.format_metrics(full), "ctx 182K (91%) · cache 94%")
+
+        no_window = ab.SessionMetrics(context_tokens=45_000, cache_hit_rate=0.8)
+        self.assertIsNone(ab.context_ratio(no_window))
+        self.assertEqual(ab.format_metrics(no_window), "ctx 45K · cache 80%")
+
+        over_window = ab.SessionMetrics(context_tokens=250_000, context_window=200_000)
+        self.assertIsNone(ab.context_ratio(over_window))
+        self.assertEqual(ab.format_metrics(over_window), "ctx 250K")
+
+        cache_only = ab.SessionMetrics(cache_hit_rate=0.5)
+        self.assertEqual(ab.format_metrics(cache_only), "cache 50%")
+        self.assertEqual(ab.format_metrics(ab.SessionMetrics()), "")
 
     def test_wait_formatting(self) -> None:
         self.assertEqual(ab.format_wait(timedelta(seconds=-5)), "刚刚")
@@ -671,9 +898,38 @@ class BoardLogicTests(unittest.TestCase):
 
     def test_build_board_row_ordering_and_caps(self) -> None:
         now = local_dt(20)
+        hero_metrics = ab.SessionMetrics(
+            model="claude-opus-5-5-20251101",
+            context_tokens=182_000,
+            context_window=200_000,
+            cache_hit_rate=0.94,
+        )
+        row_metrics = ab.SessionMetrics(
+            model="gpt-6.2-sol",
+            context_tokens=45_000,
+            cache_hit_rate=0.88,
+        )
         sessions = [
-            self._session("hero", agent="Claude Code", state="waiting", needs_input=True, message="确认？", minute=10),
-            self._session("wait_old", agent="Codex", state="waiting", needs_input=False, message="完成", minute=5),
+            self._session(
+                "hero",
+                agent="Claude Code",
+                state="waiting",
+                needs_input=True,
+                message="确认？",
+                minute=10,
+                metrics=hero_metrics,
+                subagents=3,
+            ),
+            self._session(
+                "wait_old",
+                agent="Codex",
+                state="waiting",
+                needs_input=False,
+                message="完成",
+                minute=5,
+                metrics=row_metrics,
+                subagents=1,
+            ),
             self._session("wait_new", agent="Antigravity", state="waiting", needs_input=False, message="请看", minute=15),
             self._session("run_z", agent="Codex", project="Beta", state="running", tool="exec_command", minute=19),
             self._session("run_a", agent="Antigravity", project="Alpha", state="thinking", minute=18),
@@ -687,14 +943,25 @@ class BoardLogicTests(unittest.TestCase):
         self.assertEqual(board.hero.key, "hero")
         self.assertEqual(board.hero.wait, "已等 10 分钟")
         self.assertEqual(board.hero.extra_waiting, 2)
+        self.assertEqual(board.hero.model, "claude-opus-5-5")
+        self.assertEqual(board.hero.metrics_text, "ctx 182K (91%) · cache 94%")
+        self.assertAlmostEqual(board.hero.context_ratio or 0.0, 0.91, places=4)
+        self.assertEqual(board.hero.subagents, 3)
         self.assertEqual([r.key for r in board.rows], ["wait_old", "wait_new", "run_a", "run_z"])
         self.assertTrue(board.rows[0].waiting)
+        self.assertEqual(board.rows[0].agent_kind, ab.AGENT_CODEX)
+        self.assertEqual(board.rows[0].model, "gpt-6.2-sol")
+        self.assertEqual(board.rows[0].metrics_text, "ctx 45K · cache 88%")
+        self.assertEqual(board.rows[0].subagents, 1)
         self.assertEqual(board.rows[0].right, "已等 15m")
         self.assertFalse(board.rows[2].waiting)
+        self.assertEqual(board.rows[2].agent_kind, ab.AGENT_ANTIGRAVITY)
         self.assertEqual(board.rows[2].status, "思考中")
         self.assertEqual(board.rows[3].status, "运行 exec_command")
 
-        # Caps: 7 with hero, 12 without hero
+        # Caps: 5 with hero, 8 without hero
+        self.assertEqual(ab.MAX_ROWS_WITH_HERO, 5)
+        self.assertEqual(ab.MAX_ROWS_NO_HERO, 8)
         many_working = [self._session(f"r{i:02d}", state="running", tool="Bash", minute=19) for i in range(15)]
         self.assertEqual(len(ab.build_board(many_working, now).rows), ab.MAX_ROWS_NO_HERO)
         with_hero = [self._session("h", state="waiting", minute=10)] + many_working
@@ -736,11 +1003,29 @@ class PreviewTests(unittest.TestCase):
             cases = ("empty", "working", "waiting")
             for case in cases:
                 if case == "working":
+                    claude_run = claude_dir / "-work-PixerTool" / "run.jsonl"
                     write_jsonl(
-                        claude_dir / "-work-PixerTool" / "run.jsonl",
+                        claude_run,
                         claude_prompt("跑回归测试", minute=0),
-                        claude_tool_use("t1", "Bash", {"command": "python3 -m unittest"}, minute=1),
+                        {
+                            "type": "assistant",
+                            "isSidechain": False,
+                            "message": {
+                                "model": "claude-opus-5-5-20251101",
+                                "usage": {
+                                    "input_tokens": 2000,
+                                    "cache_read_input_tokens": 48000,
+                                    "cache_creation_input_tokens": 0,
+                                },
+                                "content": [
+                                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "python3 -m unittest"}}
+                                ],
+                            },
+                            "timestamp": iso(1),
+                            "cwd": CWD,
+                        },
                     )
+                    write_jsonl(claude_run.parent / "run" / "subagents" / "sub1.jsonl", {"type": "user", "timestamp": iso(1)})
                 elif case == "waiting":
                     write_jsonl(
                         ag_dir / "conv1" / ".system_generated" / "logs" / "transcript.jsonl",
@@ -755,6 +1040,9 @@ class PreviewTests(unittest.TestCase):
                             "step_index": 1,
                             "type": "PLANNER_RESPONSE",
                             "status": "DONE",
+                            "model": "gemini-4-neon-high",
+                            "input_tokens": 3000,
+                            "cache_read_tokens": 57000,
                             "tool_calls": [
                                 {
                                     "name": "ask_question",
@@ -769,12 +1057,30 @@ class PreviewTests(unittest.TestCase):
                     )
                     write_jsonl(
                         codex_dir / "2026" / "12" / "08" / "wait.jsonl",
-                        {"timestamp": iso(0), "type": "session_meta", "payload": {"cwd": CWD}},
+                        {"timestamp": iso(0), "type": "session_meta", "payload": {"id": "p1", "cwd": CWD}},
+                        {"timestamp": iso(0, 1), "type": "turn_context", "payload": {"model": "gpt-6.2-sol"}},
+                        {"timestamp": iso(0, 2), "type": "event_msg", "payload": {"type": "task_started", "model_context_window": 200000}},
+                        {
+                            "timestamp": iso(1, 5),
+                            "type": "event_msg",
+                            "payload": {
+                                "type": "token_count",
+                                "info": {
+                                    "model_context_window": 200000,
+                                    "last_token_usage": {"input_tokens": 182000},
+                                    "total_token_usage": {"input_tokens": 300000, "cached_input_tokens": 282000},
+                                },
+                            },
+                        },
                         {
                             "timestamp": iso(2),
                             "type": "event_msg",
                             "payload": {"type": "task_complete", "last_agent_message": "修改已完成，请审阅。"},
                         },
+                    )
+                    write_jsonl(
+                        codex_dir / "2026" / "12" / "08" / "child1.jsonl",
+                        {"timestamp": iso(1), "type": "session_meta", "payload": {"id": "c1", "parent_thread_id": "p1", "cwd": CWD}},
                     )
                 with self.subTest(case=case):
                     out = base / f"{case}.png"
@@ -798,7 +1104,66 @@ class PreviewTests(unittest.TestCase):
                     )
                     with Image.open(out) as image:
                         self.assertEqual(image.size, (1872, 1404))
-                        self.assertEqual(image.convert("L").getextrema()[0], 0)
+                        self.assertEqual(image.mode, "L")
+                        extrema = image.getextrema()
+                        self.assertLess(extrema[0], extrema[1])
+
+    def test_render_hero_with_progress_bar_and_all_pets(self) -> None:
+        args = type("Args", (), {"font": None})()
+        hero_metrics = ab.SessionMetrics(
+            model="gpt-6.2-sol",
+            context_tokens=182_000,
+            context_window=200_000,
+            cache_hit_rate=0.94,
+        )
+        sessions = [
+            ab.AgentSession(
+                agent=ab.AGENT_CODEX,
+                key="codex:hero",
+                project="PixerTool",
+                title="升级 Agent 看板",
+                state="waiting",
+                needs_input=True,
+                tool="request_user_input",
+                message="确认合并 elink-ai 风格布局与像素宠物吗？",
+                updated=local_dt(5),
+                metrics=hero_metrics,
+                subagents=2,
+            ),
+            ab.AgentSession(
+                agent=ab.AGENT_CLAUDE,
+                key="claude:row",
+                project="PixerTool",
+                title="编写单元测试",
+                state="waiting",
+                needs_input=False,
+                tool="",
+                message="26 项测试全部通过",
+                updated=local_dt(8),
+                metrics=ab.SessionMetrics(model="claude-opus-5-5-20251101", context_tokens=64_000, cache_hit_rate=0.91),
+                subagents=1,
+            ),
+            ab.AgentSession(
+                agent=ab.AGENT_ANTIGRAVITY,
+                key="ag:row",
+                project="PixerTool",
+                title="渲染预览",
+                state="running",
+                tool="run_command",
+                needs_input=False,
+                message="",
+                updated=local_dt(14),
+                metrics=ab.SessionMetrics(model="gemini-4-neon-high", context_tokens=42_000, cache_hit_rate=0.85),
+                subagents=0,
+            ),
+        ]
+        board = ab.build_board(sessions, local_dt(15))
+        image = ab.render(args, board)
+        self.assertEqual(image.size, (1872, 1404))
+        self.assertEqual(image.mode, "L")
+        # Progress bar region inside hero telemetry strip should contain black fill pixels
+        strip_crop = image.crop((1500, 250, 1780, 290))
+        self.assertEqual(strip_crop.getextrema()[0], 0)
 
 
 if __name__ == "__main__":
