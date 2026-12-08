@@ -415,6 +415,25 @@ class MainTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertTrue(nested_out.is_file())
 
+    def test_bad_state_fields_keep_valid_history(self):
+        [first, second, _] = [card["quote"] for card in POOL["cards"]]
+        for shown, kept in ((None, []), ([first, {}, second, []], [first, second])):
+            with self.subTest(shown=shown):
+                state = {"date": "2026-11-25", "quote": {}, "shown": shown}
+                self.state.write_text(json.dumps(state), encoding="utf-8")
+                self.assertEqual(self.run_card(fake_chrome(self.root)), 0)
+                saved = json.loads(self.state.read_bytes())
+                self.assertNotIn(saved["quote"], kept)
+                self.assertEqual(saved["shown"], kept + [saved["quote"]])
+
+    def test_corrupt_json_fails_without_replacing_state_or_card(self):
+        out = self.root / "out.png"
+        self.state.write_bytes(b'{"shown":')
+        out.write_bytes(b"previous card")
+        self.assertEqual(self.run_card(fake_chrome(self.root)), 1)
+        self.assertEqual(self.state.read_bytes(), b'{"shown":')
+        self.assertEqual(out.read_bytes(), b"previous card")
+
 
 if __name__ == "__main__":
     unittest.main()

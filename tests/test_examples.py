@@ -209,6 +209,40 @@ class ExampleTests(unittest.TestCase):
             self.run_demo("clock.py")
         self.assertIn("--host and --firmware are required", caught.exception.stderr)
 
+    def test_radar_rejects_invalid_coordinates_and_radius_before_loading_data(self):
+        for flag, value, error in (
+                ("--center", "35.77", "--center is LAT,LON"),
+                ("--center", "80,140", "--center must be between"),
+                ("--center", "35.77,181", "--center must be between"),
+                ("--radius", "251", "--radius from 5 to 250 nm"),
+                ("--radius", "nan", "--radius from 5 to 250 nm"),
+        ):
+            with self.subTest(flag=flag, value=value), self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.run_demo("radar.py", flag, value, "--data", "unused.json", "--preview", "unused.png")
+            self.assertEqual(caught.exception.returncode, 2)
+            self.assertIn(error, caught.exception.stderr)
+
+    def test_send_reports_a_successful_update_and_a_busy_frame(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from PIL import Image
+
+        sys.path.insert(0, str(EXAMPLES))
+        from common import send
+        from pixer import Pixer, PixerError, Update
+
+        target = mock.create_autospec(Pixer, instance=True)
+        target.show.side_effect = [Update("region", (0, 4, 8, 12), "3", 48), PixerError("frame busy")]
+        image = Image.new("L", (1872, 1404))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertTrue(send(target, image, clean=True))
+            self.assertFalse(send(target, image))
+        self.assertEqual(target.show.call_args_list, [mock.call(image, clean=True), mock.call(image, clean=False)])
+        self.assertEqual(out.getvalue(), "region at (0, 4, 8, 12): 48 bytes\n")
+        self.assertEqual(err.getvalue(), "not shown: frame busy\n")
+
     def test_radar_coastline_downloads_atomically_and_enforces_size_limit(self):
         import io
         import unittest.mock

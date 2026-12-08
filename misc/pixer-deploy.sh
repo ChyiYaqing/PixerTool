@@ -79,9 +79,10 @@ fi
     uid=$(id -u)
     web_re='^python3 pixer_web\.py( |$)'
     pkill -u "$uid" -f "$web_re"
-    for _ in 1 2 3 4 5 6 7 8 9 10; do  # wait for the old one to free the port
-      pgrep -u "$uid" -f "$web_re" > /dev/null || break
+    remaining=35  # pixer_web.py gives active uploads 30 seconds to finish
+    while [ "$remaining" -gt 0 ] && pgrep -u "$uid" -f "$web_re" > /dev/null; do
       sleep 1
+      remaining=$((remaining - 1))
     done
     if pgrep -u "$uid" -f "$web_re" > /dev/null; then
       echo "the old pixer_web.py did not stop; it keeps serving the previous code"

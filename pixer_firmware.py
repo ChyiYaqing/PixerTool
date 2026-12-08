@@ -275,7 +275,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         after_app = "" if other == 3 else ", or --slot 3 if the Pixer! app updates the firmware first"
         print(f"Wrote {path}; the frame is restarting into it. Next time, use --slot {other}{after_app}.")
         return 0
-    except (OSError, pixer.PixerError) as exc:
+    except (OSError, ValueError, pixer.PixerError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

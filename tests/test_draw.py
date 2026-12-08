@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -62,6 +63,23 @@ class DrawTests(unittest.TestCase):
 
     def test_a_character_wider_than_the_line_gets_its_own(self):
         self.assertEqual(draw.wrap("中文", self.font, 1), ["中", "文"])
+
+    def test_default_font_wraps_clips_and_draws_mixed_text_without_cjk_fonts(self):
+        with mock.patch.object(draw, "FONTS", ()):
+            face = draw.font(72)
+        text = "中文\nHello"
+        width = face.getlength("中文…")
+        self.assertEqual(draw.wrap(text, face, width, max_lines=1), ["中文…"])
+        self.assertEqual(draw.clip(text, face, width), "中文…")
+        image, pen = draw.canvas()
+        pen.text((10, 10), draw.clip(text, face, width), font=face, fill=0)
+        self.assertEqual(image.getextrema()[0], 0)
+
+    def test_one_line_uses_an_ellipsis_only_when_it_fits(self):
+        width = self.width("…")
+        self.assertEqual(draw.wrap("Hello\nworld", self.font, width, max_lines=1), ["…"])
+        self.assertEqual(draw.wrap("Hello\nworld", self.font, width - 1, max_lines=1), [""])
+        self.assertEqual(draw.wrap("中", self.font, 1, max_lines=1), ["中"])
 
     def test_past_max_lines_the_last_line_ends_with_an_ellipsis(self):
         text = "中文" * 60

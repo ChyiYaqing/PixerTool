@@ -118,6 +118,20 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(mcu.received["data"], image)
         self.assertEqual(mcu.received["after"], b"reset")
 
+    def test_write_error_or_missing_confirmation_never_resets_the_frame(self):
+        for reply, error in ((b"write error", "Pixer answered 'write error'"),
+                             (None, "Pixer did not confirm writing")):
+            with self.subTest(reply=reply):
+                sock = unittest.mock.MagicMock(spec=socket.socket)
+                sock.__enter__.return_value = sock
+                replies = [b"Hello PC!", socket.timeout(), b"filepath", socket.timeout(), b"Start", socket.timeout()]
+                replies.extend([socket.timeout()] if reply is None else [reply, socket.timeout()])
+                sock.recv.side_effect = replies
+                with unittest.mock.patch.object(pixer_firmware.pixer, "connect_to_pixer", return_value=sock), \
+                        self.assertRaisesRegex(pixer_firmware.pixer.PixerError, error):
+                    pixer_firmware.install(b"image", "/sys/mcuimg3.bin", "127.0.0.1", 6000)
+                self.assertEqual([call.args[0] for call in sock.sendall.call_args_list],
+                                 [b"#TEST#", b"sendFile", b"/sys/mcuimg3.bin", b"5", b"image"])
 
     def test_install_sets_write_timeout_and_wraps_send_errors(self):
         sock = unittest.mock.MagicMock()
@@ -132,6 +146,8 @@ class InstallTests(unittest.TestCase):
             with self.assertRaisesRegex(pixer_firmware.pixer.PixerError, "timed out sending firmware data"):
                 pixer_firmware.install(b"img", "/sys/mcuimg3.bin", "127.0.0.1", 6000)
         self.assertIn(pixer_firmware.WRITE_TIMEOUT, timeouts)
+
+
 class SlotTests(unittest.TestCase):
     def test_cli_forgets_shown_picture_before_installing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -154,7 +170,9 @@ class SlotTests(unittest.TestCase):
 
     def run_main(self, *args):
         stock = bytes(pixer_firmware.STOCK_SIZE)
-        with unittest.mock.patch.object(Path, "read_bytes", return_value=stock), \
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch.object(pixer_firmware.pixer, "SHOWN_PATH", Path(folder) / "shown.png"), \
+                unittest.mock.patch.object(Path, "read_bytes", return_value=stock), \
                 unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
                 unittest.mock.patch.object(pixer_firmware.pixer, "frame_lock"), \
                 unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=80), \
@@ -169,6 +187,44 @@ class SlotTests(unittest.TestCase):
             code, install, _ = self.run_main(action)
             self.assertEqual(code, 1)
             install.assert_not_called()
+
+    def test_install_and_restore_conflict_before_reading_the_stock_file(self):
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch("sys.stderr", err):
+            stock = Path(folder) / "missing.bin"
+            code = pixer_firmware.main([str(stock), "--install", "--restore", "--slot", "3"])
+        self.assertEqual(code, 1)
+        self.assertIn("choose --install or --restore", err.getvalue())
+
+    def test_low_battery_keeps_the_current_picture_and_does_not_install(self):
+        battery = pixer_firmware.MIN_BATTERY - 1
+        with tempfile.TemporaryDirectory() as folder:
+            stock, shown = Path(folder) / "stock.bin", Path(folder) / "shown.png"
+            stock.write_bytes(b"stock")
+            shown.write_bytes(b"last picture")
+            err = io.StringIO()
+            with unittest.mock.patch.object(pixer_firmware.pixer, "SHOWN_PATH", shown), \
+                    unittest.mock.patch.object(pixer_firmware.pixer, "LOCK_DIR", Path(folder)), \
+                    unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
+                    unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=battery), \
+                    unittest.mock.patch.object(pixer_firmware, "install") as install, \
+                    unittest.mock.patch("sys.stderr", err):
+                code = pixer_firmware.main([str(stock), "--install", "--slot", "3", "--host", "127.0.0.1"])
+            self.assertEqual(code, 1)
+            self.assertIn(f"battery is {battery}%", err.getvalue())
+            self.assertEqual(shown.read_bytes(), b"last picture")
+            install.assert_not_called()
+
+    def test_invalid_host_exits_with_an_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            stock = Path(folder) / "stock.bin"
+            stock.write_bytes(b"stock")
+            err = io.StringIO()
+            with unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
+                    unittest.mock.patch("sys.stderr", err):
+                code = pixer_firmware.main([str(stock), "--install", "--slot", "3", "--host", "invalid/host"])
+        self.assertEqual(code, 1)
+        self.assertIn("invalid host for frame lock", err.getvalue())
 
     def test_writes_the_named_slot(self):
         stock = bytes(pixer_firmware.STOCK_SIZE)

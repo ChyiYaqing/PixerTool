@@ -331,6 +331,10 @@ class ImageSizeTests(unittest.TestCase):
     def test_na_rotation_is_treated_as_unrotated(self):
         self.assertEqual(self.probe("width=400\nheight=200\nrotation=N/A\n"), (400, 200))
 
+    def test_infinite_rotation_reports_an_unreadable_image(self):
+        with self.assertRaisesRegex(pixer_upload.PixerError, "could not read image dimensions"):
+            self.probe("width=400\nheight=200\nrotation=inf\n")
+
     def test_nonzero_ffprobe_exit_fails_even_with_partial_stdout(self):
         with self.assertRaisesRegex(pixer_upload.PixerError, "corrupt header"):
             self.probe("width=400\nheight=200\n", returncode=1, stderr="corrupt header")
@@ -1108,7 +1112,41 @@ class FrameLockTests(unittest.TestCase):
             pass
 
 
+class ConvertTests(unittest.TestCase):
+    def test_ffmpeg_failure_and_short_output_are_reported(self):
+        cases = (
+            (1, b"x" * 12, b"corrupt picture", "ffmpeg conversion failed: corrupt picture"),
+            (0, b"x" * 11, b"", "ffmpeg returned 11 bytes; expected 12"),
+        )
+        for code, stdout, stderr, error in cases:
+            with self.subTest(code=code), \
+                    unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffmpeg"), \
+                    unittest.mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                        ["ffmpeg"], code, stdout, stderr
+                    )), self.assertRaisesRegex(pixer_upload.PixerError, error):
+                pixer_upload.convert_to_rgb(Path("photo.jpg"), 2, 2)
+
+
 class TransferFailureTests(unittest.TestCase):
+    def test_multi_chunk_upload_and_split_acknowledgement(self):
+        size = pixer_upload.CHUNK_SIZE
+        payload = b"x" * size + b"y" * size + b"tail"
+        sock = ScriptedSocket({b"#MOVE#d": [b"#en", b"d1#"]})
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            connect.return_value.__enter__.return_value = sock
+            ack = pixer_upload.upload_payload(payload, progress_stream=io.StringIO())
+        self.assertEqual(ack, b"#end1#")
+        self.assertEqual(sock.sent, [
+            pixer_upload.file_header(len(payload)), payload[:size], payload[size:2 * size], b"tail", b"#MOVE#d",
+        ])
+
+    def test_partial_acknowledgement_times_out(self):
+        sock = ScriptedSocket({b"#MOVE#d": [b"#end"]})
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            connect.return_value.__enter__.return_value = sock
+            with self.assertRaisesRegex(pixer_upload.PixerError, "image data was sent, but Pixer did not acknowledge"):
+                pixer_upload.upload_payload(b"image", ack_timeout=0.02, progress_stream=io.StringIO())
+
     def test_dropped_connection_reports_progress(self):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))

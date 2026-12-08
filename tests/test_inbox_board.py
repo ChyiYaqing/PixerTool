@@ -422,6 +422,44 @@ class PollTests(unittest.TestCase):
     def pending(self):
         return [i["key"] for i in ib.read_state(self.cards)["pending"]]
 
+    def test_bad_field_types_allow_poll_take_and_done(self):
+        path = self.cards / "state.json"
+        path.write_text('{"seen": null, "pending": null, "taken": []}', encoding="utf-8")
+        self.assertIsNone(ib.take(self.cards))
+        ib.done(self.cards, self.cards / "shown-0123456789ab.png")
+        self.run_poll({111: mail()}, [])
+        card = ib.take(self.cards)
+        self.assertEqual(card.read_bytes(), b"png")
+        ib.done(self.cards, card)
+        self.assertEqual(self.pending(), [])
+
+    def test_mixed_state_keeps_valid_entries_and_redraws_a_stale_card(self):
+        self.run_poll({111: mail()}, [])
+        path = self.cards / "state.json"
+        state = json.loads(path.read_bytes())
+        state["seen"].extend([{}, None])
+        state["pending"].extend([None, {"key": "broken"}])
+        state["taken"] = {"shown-0123456789ab.png": None}
+        path.write_text(json.dumps(state), encoding="utf-8")
+        ib.done(self.cards, self.cards / "shown-0123456789ab.png")
+        self.assertIsNone(ib.take(self.cards))
+        self.run_poll({111: mail()}, [])
+        self.assertEqual(self.pending(), ["gmail:111"])
+        self.assertEqual(ib.read_state(self.cards)["seen"], ["gmail:111"])
+        self.assertEqual(len(self.rendered), 2)
+        self.assertIsNotNone(ib.take(self.cards))
+
+    def test_corrupt_json_cannot_change_state_or_card(self):
+        path, card = self.cards / "state.json", self.cards / "pending.png"
+        path.write_bytes(b'{"pending":')
+        card.write_bytes(b"previous card")
+        for command, args in ((self.run_poll, ({}, [])), (ib.take, (self.cards,)),
+                              (ib.done, (self.cards, card))):
+            with self.subTest(command=command.__name__), self.assertRaises(ValueError):
+                command(*args)
+        self.assertEqual(path.read_bytes(), b'{"pending":')
+        self.assertEqual(card.read_bytes(), b"previous card")
+
     def test_new_items_make_a_card_and_are_not_repeated(self):
         new, fake = self.run_poll({111: mail()}, [notification(7)])
         self.assertEqual([i["key"] for i in new], ["gmail:111", "github:7:2026-11-27T05:50:00Z"])
@@ -598,7 +636,11 @@ class TakeAndMainTests(unittest.TestCase):
             cards = Path(folder)
             self.assertEqual(ib.main(["take", folder]), 1)  # nothing pending: quiet
             (cards / "pending.png").write_bytes(b"png")
-            (cards / "state.json").write_text(json.dumps({"seen": ["a"], "pending": [{"key": "a", "when": "2026-11-27T05:00:00+00:00"}], "drawn": True}))
+            (cards / "state.json").write_text(json.dumps({
+                "seen": ["a"], "drawn": True,
+                "pending": [{"key": "a", "when": "2026-11-27T05:00:00+00:00",
+                             "source": "Gmail", "who": "Alice", "summary": "Lunch?"}],
+            }), encoding="utf-8")
             self.assertEqual(ib.main(["take", folder]), 0)
             card = "".join(c.args[0] for c in out.write.call_args_list).strip()
             self.assertEqual(Path(card).read_bytes(), b"png")

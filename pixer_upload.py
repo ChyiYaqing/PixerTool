@@ -166,7 +166,7 @@ def probe_image_size(image_path: Path) -> tuple[int, int]:
         width, height = int(fields["width"]), int(fields["height"])
         raw_rotation = fields.get("rotation", "0").strip()
         rotation = 0 if raw_rotation in ("", "N/A") else int(float(raw_rotation))
-    except (KeyError, ValueError) as exc:
+    except (KeyError, ValueError, OverflowError) as exc:
         detail = result.stderr.strip() or "unsupported or unreadable image"
         raise PixerError(f"could not read image dimensions: {detail}") from exc
     if width <= 0 or height <= 0:

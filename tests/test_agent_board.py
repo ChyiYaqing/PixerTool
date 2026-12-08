@@ -436,12 +436,20 @@ class AntigravityAdapterTests(unittest.TestCase):
                 ],
                 "created_at": iso(1),
             },
-            {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": iso(1, 5)},
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": iso(1, 5), "content": "File contents"},
         )
         s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.state, "waiting")
         self.assertTrue(s.needs_input)
         self.assertEqual(s.tool, "ask_question")
+        write_jsonl(
+            path,
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": iso(2), "content": "A1: 继续"},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
+        self.assertEqual((s.state, s.needs_input, s.tool), ("thinking", False, ""))
 
 
 class CodexAdapterTests(unittest.TestCase):

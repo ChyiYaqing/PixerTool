@@ -323,12 +323,30 @@ def write_json(path: Path, value) -> None:
 def read_state(directory: Path) -> dict:
     """What has been seen and what waits on the card, kept in one file so a power cut cannot split them."""
     path = directory / "state.json"
-    if not path.is_file():
-        return {"seen": [], "pending": []}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     if not isinstance(data, dict):
-        return {"seen": [], "pending": []}
-    return {"seen": [], "pending": [], **data}
+        data = {}
+    seen, pending, taken = data.get("seen"), data.get("pending"), data.get("taken")
+    data["seen"] = [key for key in seen if isinstance(key, str)] if isinstance(seen, list) else []
+    data["pending"] = []
+    if isinstance(pending, list):
+        for item in pending:
+            if not isinstance(item, dict) or not all(
+                isinstance(item.get(field), str) for field in ("key", "source", "who", "summary", "when")
+            ):
+                continue
+            try:
+                if parse_iso(item["when"]).tzinfo is not None:
+                    data["pending"].append(item)
+            except ValueError:
+                continue
+    if data["pending"] != pending:
+        data["drawn"] = False
+    data["taken"] = {
+        name: keys for name, keys in taken.items()
+        if isinstance(keys, list) and all(isinstance(key, str) for key in keys)
+    } if isinstance(taken, dict) else {}
+    return data
 
 
 def _pair(lines: list[str], name: str) -> tuple[str, str]:

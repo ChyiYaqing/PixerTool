@@ -165,14 +165,16 @@ def pick_card(cards: list[dict], state: dict, today: str, rng: random.Random) ->
     if not isinstance(state, dict):
         state = {}
     by_quote = {card["quote"]: card for card in cards}
-    if state.get("date") == today and state.get("quote") in by_quote:
-        return by_quote[state["quote"]], state
+    last = state.get("quote")
     raw_shown = state.get("shown", [])
-    shown = [quote for quote in (raw_shown if isinstance(raw_shown, list) else []) if quote in by_quote]
+    shown = [quote for quote in raw_shown if isinstance(quote, str)] if isinstance(raw_shown, list) else []
+    if state.get("date") == today and isinstance(last, str) and last in by_quote:
+        return by_quote[last], {**state, "shown": shown if last in shown else shown + [last]}
+    shown = [quote for quote in shown if quote in by_quote]
     fresh = [card for card in cards if card["quote"] not in shown]
     if not fresh:
         shown = []
-        fresh = [card for card in cards if card["quote"] != state.get("quote")] or list(cards)
+        fresh = [card for card in cards if card["quote"] != last] or list(cards)
     card = rng.choice(fresh)
     return card, {"date": today, "quote": card["quote"], "shown": shown + [card["quote"]]}
 

@@ -188,6 +188,13 @@ class WebUploadTests(unittest.TestCase):
         self.mocks["build_payload"].assert_not_called()
         self.assertEqual(self.post()[0], 200)
 
+    def test_an_invalid_frame_address_returns_an_error_response(self):
+        self.server.frame_host = "invalid/host"
+        status, result = self.post()
+        self.assertEqual((status, result["ok"]), (500, False))
+        self.assertIn("invalid host for frame lock", result["message"])
+        self.mocks["build_payload"].assert_not_called()
+
     def test_low_battery_is_refused_without_uploading(self):
         self.server.min_battery = 20
         with unittest.mock.patch.object(pixer, "read_battery", return_value=19) as battery:

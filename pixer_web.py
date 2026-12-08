@@ -184,8 +184,7 @@ class UploadHandler(BaseHTTPRequestHandler):
             except pixer.FrameBusy:
                 self.close_connection = True
                 status, message = HTTPStatus.CONFLICT, "The frame is busy with another upload. Try again in a minute."
-            except OSError as exc:
-                # The lock file itself could not be opened, for example another user's.
+            except (OSError, ValueError) as exc:
                 self.close_connection = True
                 status, message = HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not reserve the frame: {exc}"
             finally:
