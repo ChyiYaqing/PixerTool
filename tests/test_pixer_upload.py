@@ -52,6 +52,32 @@ class PixerEncodingTests(unittest.TestCase):
             bytearray(range(8)),
         )
 
+    def test_bayer_preserves_exact_gray_levels_at_every_matrix_position(self):
+        row = b"".join(bytes([value]) * 4 for value in range(0, 256, 17))
+        expected = b"".join(bytes([level]) * 4 for level in range(16))
+        self.assertEqual(pixer_upload.quantize_gray(row * 4, 64, 4, "bayer"), expected * 4)
+
+    def test_bayer_patterns_approximate_the_average_brightness_of_a_gradient(self):
+        row = b"".join(bytes([gray]) * 4 for gray in range(256))
+        levels = pixer_upload.quantize_gray(row * 4, len(row), 4, "bayer")
+        flat = pixer_upload.quantize_gray(row * 4, len(row), 4, "none")
+        bayer_max_error = flat_max_error = 0
+        for gray in range(256):
+            tile = [levels[y * len(row) + gray * 4 + x] for y in range(4) for x in range(4)]
+            bayer_max_error = max(bayer_max_error, abs(sum(tile) * 17 / 16 - gray))
+            flat_max_error = max(flat_max_error, abs(flat[gray * 4] * 17 - gray))
+            if gray == 128:
+                self.assertEqual(set(tile), {7, 8})
+                self.assertEqual(len(set(flat[gray * 4:gray * 4 + 4])), 1)
+        self.assertLessEqual(bayer_max_error, 17 / 32)
+        self.assertEqual(flat_max_error, 8)
+
+    def test_bayer_handles_partial_matrix_rows_and_rejects_a_short_buffer(self):
+        levels = pixer_upload.quantize_gray(bytes([9]) * 15, 3, 5, "bayer")
+        self.assertEqual(levels, bytes([1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]))
+        with self.assertRaisesRegex(ValueError, "expected 15"):
+            pixer_upload.quantize_gray(bytes(14), 3, 5, "bayer")
+
     def test_rgb_to_gray_matches_android_integer_weights(self):
         rgb = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
         self.assertEqual(
@@ -204,14 +230,15 @@ class DitherTests(unittest.TestCase):
     def test_other_methods_use_the_rounded_grayscale(self):
         self.assertEqual(self.payload("none"), bytes.fromhex("11111111"))
         self.assertEqual(self.payload("floyd-steinberg"), bytes.fromhex("01011010"))
+        self.assertEqual(self.payload("bayer"), bytes.fromhex("01011010"))
 
     def test_cli_passes_the_dither_method_through(self):
         with unittest.mock.patch.object(pixer_upload, "build_payload") as build, \
                 unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
             build.return_value = (b"\x00", 2, 1)
-            status = pixer_upload.main([__file__, "--dry-run", "--dither", "atkinson"])
+            status = pixer_upload.main([__file__, "--dry-run", "--dither", "bayer"])
         self.assertEqual(status, 0)
-        build.assert_called_once_with(Path(__file__), "auto", "cover", "atkinson")
+        build.assert_called_once_with(Path(__file__), "auto", "cover", "bayer")
 
     def test_cli_rejects_an_unknown_method(self):
         with unittest.mock.patch("sys.stderr", new_callable=io.StringIO), \
@@ -287,6 +314,38 @@ class ImageSizeTests(unittest.TestCase):
             with self.subTest(rotation=rotation):
                 stdout = f"width=4032\nheight=3024\nrotation={rotation}\n"
                 self.assertEqual(self.probe(stdout), (3024, 4032))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_real_heif_primary_image_and_rotated_grid(self):
+        fixtures = Path(__file__).parent / "fixtures"
+        for name, size, expected_bands in (
+            ("plain.heic", (96, 64), (0, 255)),
+            ("grid-rotated.heic", (64, 192), (255, 0, 255, 0)),
+        ):
+            with self.subTest(name=name):
+                path = fixtures / name
+                try:
+                    self.assertEqual(pixer_upload.probe_image_size(path), size)
+                except pixer_upload.PixerError as exc:
+                    # Older ffprobe releases have no stream group metadata.
+                    if "No match for section 'stream_group" in str(exc):
+                        self.skipTest(str(exc))
+                    raise
+                rgb = pixer_upload.convert_to_rgb(path, *size)
+                self.assertEqual(len(rgb), size[0] * size[1] * 3)
+                if len(expected_bands) == 2:
+                    values = [rgb[x * 3] for x in (24, 72)]
+                else:
+                    values = [rgb[y * size[0] * 3] for y in (24, 72, 120, 168)]
+                self.assertEqual([255 if value > 128 else 0 for value in values], list(expected_bands))
+
+    def test_heif_reports_when_ffprobe_lacks_grid_support(self):
+        fixture = Path(__file__).parent / "fixtures" / "grid-rotated.heic"
+        result = unittest.mock.Mock(returncode=1, stderr="No match for section 'stream_group'")
+        with unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffprobe"), \
+                unittest.mock.patch.object(pixer_upload, "run_tool", return_value=result):
+            with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg with HEIF grid and HEVC support"):
+                pixer_upload.probe_image_size(fixture)
 
     def test_tilted_display_matrix_keeps_its_size(self):
         self.assertEqual(self.probe("width=400\nheight=200\nrotation=45\n"), (400, 200))

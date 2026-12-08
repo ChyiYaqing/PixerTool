@@ -136,6 +136,34 @@ class PlanTests(unittest.TestCase):
         changed = frame(Picture().box(31, 7, 33, 9))
         self.assertEqual(pixer.changed_box(self.blank, changed), pixer.Region(30, 7, 4, 2))
 
+    def test_bayer_keeps_full_frame_changes_inside_the_edited_rectangle(self):
+        box = pixer.Region(30, 7, 38, 23)
+        before = GrayPicture(gray=128)
+        after = GrayPicture(gray=128).box(box.x, box.y, box.x + box.width, box.y + box.height, 65)
+        for method in ("bayer", "app", "floyd-steinberg", "atkinson"):
+            with self.subTest(method=method):
+                old_levels = pixer_upload.quantize_gray(before.tobytes(), WIDTH, HEIGHT, method)
+                new_levels = pixer_upload.quantize_gray(after.tobytes(), WIDTH, HEIGHT, method)
+                old = pixer_upload.pack_4bit(old_levels, WIDTH, HEIGHT)
+                new = pixer_upload.pack_4bit(new_levels, WIDTH, HEIGHT)
+                if method == "bayer":
+                    self.assertEqual(pixer.changed_box(old, new), box)
+                    for stride, old_data, new_data in ((WIDTH, old_levels, new_levels),
+                                                       (WIDTH // 2, old, new)):
+                        shift = WIDTH // stride
+                        self.assertEqual(new_data[:box.y * stride], old_data[:box.y * stride])
+                        self.assertEqual(new_data[(box.y + box.height) * stride:],
+                                         old_data[(box.y + box.height) * stride:])
+                        for y in range(box.y, box.y + box.height):
+                            row = y * stride
+                            start = row + box.x // shift
+                            end = start + box.width // shift
+                            self.assertEqual(new_data[row:start], old_data[row:start])
+                            self.assertEqual(new_data[end:row + stride], old_data[end:row + stride])
+                else:
+                    changed = pixer.changed_box(old, new)
+                    self.assertGreater(changed.y + changed.height, box.y + box.height)
+
 
 class ShowTests(unittest.TestCase):
     def setUp(self):
@@ -163,6 +191,15 @@ class ShowTests(unittest.TestCase):
         data, *_ = self.upload.call_args.args
         self.assertEqual(len(data), second.sent)
         self.assertEqual(self.upload.call_args.kwargs["region"], second.region)
+
+    def test_bayer_sends_a_region_on_a_mid_gray_background(self):
+        frame = pixer.Pixer("10.0.0.9", firmware="partial", dither="bayer")
+        first = frame.show(GrayPicture(gray=128))
+        second = frame.show(GrayPicture(gray=128).box(64, 64, 192, 160))
+        self.assertEqual((first.kind, second.kind), ("full", "region"))
+        self.assertEqual(pixer_upload.unpack_4bit(self.upload.call_args_list[0].args[0], WIDTH, HEIGHT),
+                         pixer_upload.quantize_gray(bytes([128]) * (WIDTH * HEIGHT), WIDTH, HEIGHT, "bayer"))
+        self.assertEqual(second.region, pixer.Region(64, 64, 128, 96))
 
     def test_another_uploader_changing_the_panel_is_noticed(self):
         self.frame.show(Picture())

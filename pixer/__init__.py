@@ -285,9 +285,9 @@ class Pixer:
 
         fit ("cover" or "contain") and orientation ("auto", "landscape" or
         "portrait") apply to a file path, as the command line's --fit and
-        --orientation. Undithered ("none", the default) keeps a change where it
-        happened, so on partial firmware, once the panel's picture is known, a
-        clock tick sends a small rectangle. Error diffusion spreads it down the panel.
+        --orientation. Both "none" (the default) and "bayer" keep changes
+        local, so a clock tick on partial firmware can send a small rectangle.
+        Bayer uses a fixed pattern to preserve intermediate tones.
         """
         return self._upload(*self._frame(image, fit, orientation), clean=clean)
 

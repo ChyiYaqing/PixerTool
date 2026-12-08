@@ -118,7 +118,7 @@ python3 pixer_upload.py photo.jpg
 
 The panel shows 16 grays, so every image is quantized to 16 gray levels. The
 default, `app`, reproduces the original app's grayscale and dither steps byte
-for byte: an error diffusion that keeps a single row of pending error. Three
+for byte: an error diffusion that keeps a single row of pending error. Four
 alternatives are available:
 
 | `--dither` | Character |
@@ -126,6 +126,7 @@ alternatives are available:
 | `app` | The original app's output. |
 | `floyd-steinberg` | Spreads error in two dimensions; smoothest gradients for photos. |
 | `atkinson` | Discards a quarter of the error; cleaner flats and more contrast, at the cost of shadow and highlight detail. |
+| `bayer` | Uses a fixed 4 × 4 pattern to preserve average tones and keep changes local for partial refresh. |
 | `none` | Rounds each pixel to the nearest gray; for line art and text. |
 
 ```bash
@@ -247,8 +248,10 @@ as the first one after starting or a change over half the panel, redraws with
 one flash (waveform 2), which clears the old picture's ghost. Give every
 sender the same address for the frame.
 Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
-`dither="none"` keeps a change where it happened. Error diffusion spread a
-200 x 60 change down to the bottom of the panel.
+`dither="none"` and `dither="bayer"` both keep changes local. Use
+`Pixer(host, firmware="partial", dither="bayer")` for patterned midtones
+and gradients. Error diffusion can spread a 200 x 60 change down to the
+bottom of the panel.
 
 Flash-free updates leave a faint ghost that builds up, and the panel can lose
 its picture when the frame restarts or on some Wi-Fi drops, which the frame
@@ -600,7 +603,7 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | --- | --- | --- |
 | `--orientation {auto,landscape,portrait}` | `auto` | Chosen from the source image's aspect ratio when `auto`. |
 | `--fit {cover,contain}` | `cover` | `cover` crops to fill the panel; `contain` letterboxes on white. |
-| `--dither {app,floyd-steinberg,atkinson,none}` | `app` | How the image is reduced to 16 grays. See [Choose a dither](#choose-a-dither). |
+| `--dither {app,floyd-steinberg,atkinson,none,bayer}` | `app` | How the image is reduced to 16 grays. See [Choose a dither](#choose-a-dither). |
 | `--host` / `--port` | `192.168.1.1` / `6000` | Frame address and port. Defaults are for direct mode. |
 | `--waveform {0-9}` | off | Redraw with that display waveform and no white fill. Needs [patched firmware](#refresh-without-the-flash); stock firmware ignores it. |
 | `--region X,Y,W,H` | off | Send only this rectangle of the image, after `--fit`, grown to 16-pixel columns and at least five whole 1 KiB blocks. Pair with `--waveform {0-9}` (without it, the default `"d"` fills the whole panel white first). Needs [patched firmware](#refresh-without-the-flash) with partial loads; stock or waveform-only firmware loads the bytes from the start of a whole-panel image instead, until the next full upload. |

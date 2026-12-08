@@ -292,3 +292,41 @@ frame needs the 15-second reset and `--setup-wifi` before it accepts uploads aga
 The maintenance loop also contains factory commands (`fillRect`, `pattern1`,
 `pattern2`, `logo`, `setVCOM`, `updateWF`, `setPanelID`). PixerTool does not
 send them.
+
+## Disassembly notes (not yet hardware-tested)
+
+Static disassembly of stock `pixer.bin` (`GBT_170206-1_7.8A`, loaded at
+`0x20004800`) establishes the exact causes behind four firmware limitations.
+None of these candidate patches are enabled in `pixer_firmware.py` until tested
+on hardware.
+
+- **LAN connections closing after a restart or disconnect.** `TransferTask`
+  reads every 6-byte command through `0x20005a50`, which checks a flag byte at
+  `0x20038ea5` (`0x20005a54..0x20005a66`: `cbz r3, return 0`) before calling
+  `sl_Recv`. Right after `sl_Accept` succeeds (`0x20006b7e`), `TransferTask`
+  checks `wifiCfg.mode` at `0x20038a38` (`0` AP, `1` STA) and branches over
+  setting `0x20038ea5 = 1` whenever `mode != 0` (`0x20006b80: cbnz r0, 0x20006b98`).
+  Socket close (`0x20006aea`) likewise skips clearing `0x20038ea5` in STA mode.
+  LAN uploads work right after `--setup-wifi` only because `#UPDT#` flips
+  `mode` to `1` while `0x20038ea5` is still `1` from the AP connection. After a
+  restart (RAM clears `0x20038ea5` to `0`) or `SL_WLAN_STA_DISCONNECTED_EVENT`
+  (`0x20006cb2..0x20006cb8` clears `0x20038ea5`), `0x20038ea5` stays `0` in STA
+  mode, so `0x20005a50` returns `0` and `TransferTask` immediately closes the
+  socket at `0x20006ae4`. Setting `0x20038ea5 = 1` on `sl_Accept` regardless of
+  `mode` (while keeping `AP_TIMER_UPDATE` gated on `mode == 0`) or bypassing
+  the flag check in STA mode removes the root cause.
+- **`mcuImage` unreachable.** At `0x200050ac` (file offset `0x08ac`), the
+  maintenance loop compares the received command against `"mcuVersion"`
+  (`0x2000536c`) with `movs r2, #3` (`0x200050b0`, file offset `0x08b0`, bytes
+  `03 22`), so `"mcuImage"` matches `"mcuVersion"` before reaching its own
+  `strncmp(..., "mcuImage", 8)` handler at `0x20005634` (which reads the active
+  boot slot byte from `*(uint8_t*)[0x20005828]`). Changing file offset `0x08b0`
+  from `0x03` to `0x0a` (`movs r2, #10`) makes `mcuImage` reachable.
+- **`#WAKE#N` absent from MCU firmware.** Neither `#WAKE` nor `#WKED` appears
+  anywhere in `pixer.bin`; the APK's UDP/6000 wake routine has no counterpart
+  in `GBT_170206-1_7.8A`.
+- **`sendFile` framing.** At `0x20004bb0` (file offset `0x03b0`), `sendFile`
+  sends `"filepath"`, zeroes a 64-byte stack buffer, calls `sl_Recv(..., 64, 0)`
+  once for the path (`0x20004bea`), copies it via `sprintf`, zeroes the buffer
+  again, and calls a second `sl_Recv(..., 64, 0)` (`0x20004c18`) for the decimal
+  length parsed with `atoi`.

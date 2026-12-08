@@ -8,6 +8,7 @@ import contextlib
 import fcntl
 import getpass
 import ipaddress
+import json
 import math
 import os
 import secrets
@@ -56,12 +57,22 @@ DIFFUSION_KERNELS = {
     "atkinson": tuple((dx, dy, 1 / 8) for dx, dy in ((1, 0), (2, 0), (-1, 1), (0, 1), (1, 1), (0, 2))),
     "none": (),
 }
-DITHER_METHODS = ("app", *DIFFUSION_KERNELS)
+DITHER_METHODS = ("app", *DIFFUSION_KERNELS, "bayer")
+# A 4 x 4 Bayer matrix. Compare the fraction between adjacent gray levels
+# to the midpoint of each threshold bin, using integer arithmetic.
+BAYER_TABLES = tuple(
+    tuple(bytes(value // 17 + (32 * (value % 17) > 17 * (2 * rank + 1))
+                for value in range(256)) for rank in row)
+    for row in ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+)
 WAVEFORMS = (*"0123456789", "d")
 FITS = ("cover", "contain")
 ORIENTATIONS = ("auto", "landscape", "portrait")
 # Refuses decompression bombs while allowing 48-megapixel phone photos.
 MAX_PIXELS = 100_000_000
+HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
+MAX_FTYP_SIZE = 4096
+HEIF_INPUT = ("-f", "mov", "-enable_drefs", "0")
 FFMPEG_TIMEOUT = 60.0
 # Not tempfile.gettempdir(): TMPDIR differs between a macOS shell and cron, and
 # every process that talks to the frame must find the same lock.
@@ -132,10 +143,82 @@ def _ffmpeg_input(image_path: Path) -> str:
     return f"./{text}" if text.startswith("-") else text
 
 
+def is_heif(data: bytes) -> bool:
+    """Recognize HEIF brands within a complete leading ISO BMFF ftyp box."""
+    if data[4:8] != b"ftyp":
+        return False
+    size = int.from_bytes(data[:4], "big")
+    header = 8
+    if size == 1:
+        size = int.from_bytes(data[8:16], "big")
+        header = 16
+    if not header + 8 <= size <= min(len(data), MAX_FTYP_SIZE) or (size - header) % 4:
+        return False
+    major = data[header:header + 4]
+    if major in (b"isom", b"mp42", b"qt  "):
+        return False
+    return major in HEIF_BRANDS or any(
+        data[offset:offset + 4] in HEIF_BRANDS for offset in range(header + 8, size, 4)
+    )
+
+
+def _is_heif_file(image_path: Path) -> bool:
+    try:
+        with image_path.open("rb") as image:
+            return is_heif(image.read(MAX_FTYP_SIZE))
+    except OSError:
+        return False  # keep the normal ffmpeg error for missing or unreadable files
+
+
+def _probe_heif(ffprobe: str, image_path: Path) -> tuple[str, int, int]:
+    """Get the primary still image or grid and its displayed dimensions."""
+    result = run_tool([
+        ffprobe, "-v", "error", "-protocol_whitelist", "file", *HEIF_INPUT,
+        "-max_pixels", str(MAX_PIXELS), "-show_entries",
+        "stream=index,codec_type,width,height,nb_frames,duration_ts:stream_disposition=default:"
+        "stream_side_data=rotation:stream_group=index,type:stream_group_components:"
+        "stream_group_disposition=default:stream_group_side_data=rotation",
+        "-of", "json", "-i", _ffmpeg_input(image_path),
+    ], text=True)
+    error = "could not read HEIC/HEIF image; install ffmpeg with HEIF grid and HEVC support"
+    if result.returncode:
+        detail = result.stderr.strip()
+        raise PixerError(f"{error}: {detail}" if detail else error)
+    try:
+        metadata = json.loads(result.stdout)
+        groups = metadata.get("stream_groups", ())
+        primary = next((g for g in groups if g.get("disposition", {}).get("default")), None)
+        if primary is not None:
+            if primary["type"] != "Tile Grid":
+                raise ValueError("unsupported HEIF stream group")
+            selector = f"g:{int(primary['index'])}"
+            dimensions = primary["components"][0]
+            coded = int(dimensions["coded_width"]) * int(dimensions["coded_height"])
+        else:
+            primary = next(s for s in metadata["streams"] if s["codec_type"] == "video"
+                           and s.get("disposition", {}).get("default")
+                           and s.get("nb_frames") == "1" and "duration_ts" not in s)
+            selector = str(int(primary["index"]))
+            dimensions, coded = primary, 0
+        width, height = int(dimensions["width"]), int(dimensions["height"])
+        rotation = next((float(side["rotation"]) for side in primary.get("side_data_list", ())
+                         if "rotation" in side), 0)
+    except (KeyError, IndexError, TypeError, ValueError, StopIteration) as exc:
+        raise PixerError(error) from exc
+    if width <= 0 or height <= 0 or max(width * height, coded) > MAX_PIXELS:
+        raise PixerError(f"HEIC/HEIF image dimensions exceed the {MAX_PIXELS}-pixel limit or are invalid")
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
+    return selector, width, height
+
+
 def probe_image_size(image_path: Path) -> tuple[int, int]:
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
         raise PixerError("ffprobe was not found; install ffmpeg first")
+    if _is_heif_file(image_path):
+        _, width, height = _probe_heif(ffprobe, image_path)
+        return width, height
     command = [
         ffprobe,
         "-v",
@@ -202,18 +285,29 @@ def convert_to_rgb(
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=white,format=rgb24"
         )
+    input_format = ()
+    filters = ("-vf", transform)
+    if _is_heif_file(image_path):
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            raise PixerError("ffprobe was not found; install ffmpeg first")
+        selector, _, _ = _probe_heif(ffprobe, image_path)
+        input_format = HEIF_INPUT
+        # ffmpeg builds its own complex filtergraph for a grid, so connect
+        # the resize to its output instead of using a simple -vf filter.
+        filters = ("-filter_complex", f"[0:{selector}]{transform}[photo]", "-map", "[photo]")
     command = [
         ffmpeg,
         "-v",
         "error",
         "-protocol_whitelist",
         "file,pipe",
+        *input_format,
         "-max_pixels",
         str(MAX_PIXELS),
         "-i",
         _ffmpeg_input(image_path),
-        "-vf",
-        transform,
+        *filters,
         "-frames:v",
         "1",
         "-f",
@@ -225,6 +319,8 @@ def convert_to_rgb(
     result = run_tool(command)
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
+        if input_format:
+            raise PixerError(f"could not decode HEIC/HEIF with this ffmpeg build: {detail}")
         raise PixerError(f"ffmpeg conversion failed: {detail}")
     expected = width * height * 3
     if len(result.stdout) != expected:
@@ -414,6 +510,17 @@ def quantize_gray(gray: bytes, width: int, height: int, dither: str = "app") -> 
     """Reduce gray pixels, as rgb_to_gray gives them for this dither, to the panel's 16 gray levels."""
     if dither == "app":
         return dither_16_levels(gray, width, height)
+    if dither == "bayer":
+        expected = width * height
+        if len(gray) != expected:
+            raise ValueError(f"gray buffer is {len(gray)} bytes; expected {expected}")
+        levels = bytearray(expected)
+        for row in range(height):
+            start = row * width
+            end = start + width
+            for column, table in enumerate(BAYER_TABLES[row % 4]):
+                levels[start + column:end:4] = gray[start + column:end:4].translate(table)
+        return levels
     return diffuse_16_levels(gray, width, height, dither)
 
 
