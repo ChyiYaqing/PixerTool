@@ -86,6 +86,13 @@ class SummariseTests(unittest.TestCase):
                          ("qwen", 0.2, "none", trending.SCHEMA))
         self.assertIn("<readme>\nREADME\n</readme>", sent["messages"][1]["content"])
 
+    def test_chat_accepts_base_url_with_or_without_v1(self):
+        reply = llm_reply({"ok": True})
+        for base in ("http://mini:8080", "http://mini:8080/", "http://mini:8080/v1", "http://mini:8080/v1/"):
+            with self.subTest(base=base), mock.patch.object(trending, "get", return_value=reply) as get:
+                self.assertEqual(trending.chat(base, "m", "s", "u", {}), {"ok": True})
+                self.assertEqual(get.call_args.args[0], "http://mini:8080/v1/chat/completions")
+
     def test_points_as_a_string_is_an_error(self):
         # Iterating a string would turn its first characters into three "points".
         with mock.patch.object(trending, "get", return_value=llm_reply({"tagline": "x", "points": "快小多"})):
