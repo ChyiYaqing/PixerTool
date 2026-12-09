@@ -147,6 +147,21 @@ class RenderAndLocalityTests(unittest.TestCase):
         self.assertTrue(palette.issubset(allowed))
         self.assertGreaterEqual(len(palette), 8)
 
+    def test_lunar_disc_uses_full_eink_dynamic_range_across_full_and_new_moon(self):
+        r = 120
+        dim = r * 2
+        inside = [y * dim + x for y in range(dim) for x in range(dim) if (x - r) ** 2 + (y - r) ** 2 < (r - 8) ** 2]
+
+        full_q = pixer_upload.quantize_gray(celestial.render_moon_disc(0.5, r, bg_gray=0).tobytes(), dim, dim, "bayer")
+        full_levels = [full_q[i] for i in inside]
+        self.assertGreaterEqual(max(full_levels), 14)
+        self.assertGreaterEqual(max(full_levels) - min(full_levels), 7)
+
+        new_q = pixer_upload.quantize_gray(celestial.render_moon_disc(0.0, r, bg_gray=0).tobytes(), dim, dim, "bayer")
+        new_levels = [new_q[i] for i in inside]
+        self.assertGreaterEqual(max(new_levels), 4)
+        self.assertGreaterEqual(min(new_levels), 2)
+
     def test_consecutive_minutes_keep_left_plate_byte_identical_under_bayer(self):
         t0 = datetime(2026, 12, 8, 12, 0, tzinfo=self.jst)
         t1 = datetime(2026, 12, 8, 12, 1, tzinfo=self.jst)

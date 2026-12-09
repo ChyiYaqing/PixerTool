@@ -781,14 +781,14 @@ def _lunar_albedo_map(radius: int) -> bytes:
 
             # Base lunar highland regolith albedo with fine cratered stipple
             albedo = (
-                0.86
-                + (n_lo - 0.5) * 0.08
-                + (n_mid - 0.5) * 0.08
-                + (n_hi - 0.5) * 0.07
-                + (n_fine - 0.5) * 0.06
+                0.93
+                + (n_lo - 0.5) * 0.09
+                + (n_mid - 0.5) * 0.10
+                + (n_hi - 0.5) * 0.09
+                + (n_fine - 0.5) * 0.07
             )
 
-            # Organic basaltic maria darkening (smooth overlapping basins, no hard edges)
+            # Organic basaltic maria darkening tuned for high contrast on 16-level e-ink
             mare_dark = 0.0
             for mx, my, mz, ux, uy, uz, vx, vy, vz, inv_rx, inv_ry, depth, max_r in maria_frames:
                 dx = nx - mx
@@ -799,10 +799,10 @@ def _lunar_albedo_map(radius: int) -> bytes:
                 du = (dx * ux + dy * uy + dz * uz + warp_u) * inv_rx
                 dv = (dx * vx + dy * vy + dz * vz + warp_v) * inv_ry
                 d2 = du * du + dv * dv
-                if d2 < 3.2:
-                    contrib = depth * math.exp(-1.12 * d2)
-                    mare_dark = 1.0 - (1.0 - mare_dark) * (1.0 - contrib * 0.85)
-            albedo -= min(0.50, mare_dark) * (0.86 + 0.28 * n_mid)
+                if d2 < 3.0:
+                    contrib = depth * math.exp(-1.32 * d2)
+                    mare_dark = 1.0 - (1.0 - mare_dark) * (1.0 - contrib * 0.96)
+            albedo -= min(0.62, mare_dark * 1.15) * (0.85 + 0.30 * n_mid)
 
             # Bright impact craters & radial ejecta rays
             for cx, cy, cz, inv_core, inv_ray, bright in crater_frames:
@@ -815,14 +815,14 @@ def _lunar_albedo_map(radius: int) -> bytes:
                 dist = math.sqrt(d2)
                 rc = dist * inv_core
                 if rc < 2.5:
-                    albedo += bright * math.exp(-rc * rc)
+                    albedo += bright * 1.15 * math.exp(-rc * rc)
                 rr = dist * inv_ray
                 if rr < 1.9 and dist > 1e-4:
                     ang = math.atan2(dy, dx)
                     ray_wave = 0.5 + 0.5 * math.sin(ang * 7.0 + cx * 19.0) * math.cos(ang * 5.0 - cy * 13.0)
-                    albedo += bright * 0.36 * ray_wave * math.exp(-1.6 * rr)
+                    albedo += bright * 0.44 * ray_wave * math.exp(-1.55 * rr)
 
-            buf[idx] = max(56, min(253, int(albedo * 255.0)))
+            buf[idx] = max(40, min(255, int(albedo * 255.0)))
 
     if work_dim == full_dim:
         return bytes(buf)
@@ -835,7 +835,7 @@ def render_moon_disc(
     radius: int,
     *,
     southern: bool = False,
-    bg_gray: int = 12,
+    bg_gray: int = 0,
 ) -> Image.Image:
     """Render a physically shaded 3D lunar sphere (Lommel-Seeliger + earthshine + maria).
 
@@ -855,6 +855,7 @@ def render_moon_disc(
 
     inv_r = 1.0 / float(radius)
     edge_soft = 1.25 * inv_r
+    rim_start = 1.0 - max(2.2 * inv_r, 0.012)
     half = radius
     out = bytearray([bg_gray]) * (dim * dim)
     sqrt = math.sqrt
@@ -880,10 +881,12 @@ def render_moon_disc(
 
             if r2 <= 1.0:
                 nz = sqrt(1.0 - r2)
-                cov = 1.0 if r2 <= (1.0 - edge_soft) ** 2 else max(0.0, min(1.0, (1.0 - sqrt(r2)) / edge_soft + 0.5))
+                r = sqrt(r2)
+                cov = 1.0 if r <= 1.0 - edge_soft else max(0.0, min(1.0, (1.0 - r) / edge_soft + 0.5))
             else:
                 nz = 0.0
-                cov = max(0.0, min(1.0, (1.0 - sqrt(r2)) / edge_soft + 0.5))
+                r = sqrt(r2)
+                cov = max(0.0, min(1.0, (1.0 - r) / edge_soft + 0.5))
                 if cov <= 0.0:
                     continue
 
@@ -891,19 +894,24 @@ def render_moon_disc(
             alb = albedo_bytes[src_row_off + src_px] * (1.0 / 255.0)
             mu0 = sx * nx + sy_ny + sz * nz
 
-            earthshine = 0.052 * (0.45 + 0.55 * nz) * (0.72 + 0.28 * alb)
+            # Visible slate-gray earthshine with maria relief so New Moon never vanishes into black
+            earthshine = (0.09 + 0.21 * alb) * (0.55 + 0.45 * nz)
             if mu0 > 0.0:
-                lommel = mu0 / (mu0 + nz + 0.085)
-                lit = (0.78 * lommel + 0.24 * mu0) * alb
-                # Smooth limb softening at the outermost grazing pixels
-                limb = 1.0 if nz > 0.14 else (0.76 + 0.24 * (nz / 0.14))
-                lum = earthshine + lit * limb * 1.24
+                # Normalized Lommel-Seeliger (peaks at 1.0 when mu0 == nz) for full 16-level e-ink span
+                lommel = (2.0 * mu0) / (mu0 + nz + 0.06)
+                lit = (0.76 * lommel + 0.24 * mu0) * alb
+                limb = 1.0 if nz > 0.12 else (0.82 + 0.18 * (nz / 0.12))
+                lum = max(earthshine, earthshine * 0.45 + lit * limb * 1.06)
             else:
                 lum = earthshine
 
-            # Engraved tonal curve tuned for 16-level Bayer dithering
-            mapped = max(0.0, min(1.0, lum)) ** 0.88
-            gray = int(bg_gray + (252.0 - bg_gray) * mapped)
+            # Subtle engraved silver rim on the unlit limb so the sphere separates cleanly from the sky
+            if r >= rim_start and lum < 0.46:
+                rim_t = max(0.0, min(1.0, (r - rim_start) / max(1e-6, 1.0 - rim_start)))
+                lum = max(lum, 0.28 + 0.20 * rim_t)
+
+            mapped = max(0.0, min(1.0, lum)) ** 0.92
+            gray = int(bg_gray + (255.0 - bg_gray) * mapped)
             if cov < 1.0:
                 gray = int(bg_gray + (gray - bg_gray) * cov)
             out[row_off + px] = max(0, min(255, gray))
@@ -993,15 +1001,15 @@ def _draw_left_plate(
     draw.ellipse((px - 9, py - 9, px + 9, py + 9), fill=255)
     draw.ellipse((px - 6, py - 6, px + 6, py + 6), fill=0)
 
-    # Deep obsidian circular sky aperture (anti-aliased)
-    _draw_aa_disc(image, cx, cy, SKY_RADIUS, fill=12)
+    # Deep obsidian circular sky aperture (true level-0 black for maximum e-ink contrast)
+    _draw_aa_disc(image, cx, cy, SKY_RADIUS, fill=0)
 
     # Subtle engraved inner sky reticle & cardinal rim hairlines (clear of Moon)
-    draw.ellipse((cx - 306, cy - 306, cx + 306, cy + 306), outline=34, width=1)
+    draw.ellipse((cx - 306, cy - 306, cx + 306, cy + 306), outline=52, width=1)
     for deg in range(0, 360, 15):
         theta = math.radians(deg)
         r_in = 344 if deg % 90 == 0 else (354 if deg % 45 == 0 else 360)
-        col = 72 if deg % 90 == 0 else 44
+        col = 102 if deg % 90 == 0 else 64
         draw.line(
             (cx + r_in * math.cos(theta), cy + r_in * math.sin(theta),
              cx + 366 * math.cos(theta), cy + 366 * math.sin(theta)),
@@ -1017,22 +1025,22 @@ def _draw_left_plate(
         if not (MOON_RADIUS + 20 < dist < SKY_RADIUS - 12):
             continue
         if mag <= 0.6:
-            draw.line((sx - 5, sy, sx + 5, sy), fill=215, width=1)
-            draw.line((sx, sy - 5, sx, sy + 5), fill=215, width=1)
-            draw.ellipse((sx - 2.4, sy - 2.4, sx + 2.4, sy + 2.4), fill=250)
+            draw.line((sx - 5, sy, sx + 5, sy), fill=235, width=1)
+            draw.line((sx, sy - 5, sx, sy + 5), fill=235, width=1)
+            draw.ellipse((sx - 2.4, sy - 2.4, sx + 2.4, sy + 2.4), fill=255)
         elif mag <= 1.5:
-            draw.ellipse((sx - 2.1, sy - 2.1, sx + 2.1, sy + 2.1), fill=220)
+            draw.ellipse((sx - 2.1, sy - 2.1, sx + 2.1, sy + 2.1), fill=238)
         elif mag <= 2.3:
-            draw.ellipse((sx - 1.5, sy - 1.5, sx + 1.5, sy + 1.5), fill=175)
+            draw.ellipse((sx - 1.5, sy - 1.5, sx + 1.5, sy + 1.5), fill=190)
         else:
-            draw.ellipse((sx - 1.0, sy - 1.0, sx + 1.0, sy + 1.0), fill=135)
+            draw.ellipse((sx - 1.0, sy - 1.0, sx + 1.0, sy + 1.0), fill=150)
 
     # Physically shaded 3D lunar sphere centered in the sky aperture
     moon_img = render_moon_disc(
         plate_snap.lunar.phase,
         MOON_RADIUS,
         southern=(plate_snap.observer.lat < 0.0),
-        bg_gray=12,
+        bg_gray=0,
     )
     image.paste(moon_img, (cx - MOON_RADIUS, cy - MOON_RADIUS))
 
@@ -1286,8 +1294,8 @@ def _draw_right_almanac(
     southern = obs.lat < 0.0
     for idx, item in enumerate(week):
         cx = int(round(RIGHT_X0 + (idx + 0.5) * step))
-        _draw_aa_disc(image, cx, disc_y, mini_r + 5, fill=14)
-        mini = render_moon_disc(item.phase, mini_r, southern=southern, bg_gray=14)
+        _draw_aa_disc(image, cx, disc_y, mini_r + 5, fill=0)
+        mini = render_moon_disc(item.phase, mini_r, southern=southern, bg_gray=0)
         image.paste(mini, (cx - mini_r, disc_y - mini_r))
         if item.is_today:
             draw.ellipse((cx - 38, disc_y - 38, cx + 38, disc_y + 38), outline=0, width=2)
