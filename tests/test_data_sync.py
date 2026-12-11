@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from unittest import mock
@@ -18,6 +19,7 @@ from internal.data import (
     DataSyncService,
     FileStateCache,
     HttpJsonDataSource,
+    LocalSystemDataSource,
     MockDataSource,
     SystemStatus,
     TodoItem,
@@ -516,6 +518,85 @@ class TestDataSyncService(unittest.TestCase):
                 self.assertEqual(revs[:3], [1, 2, 3])
             finally:
                 svc.stop()
+
+
+class TestLocalSystemDataSource(unittest.TestCase):
+    def test_fetches_live_clock_injected_hardware_status_and_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            overlay = Path(tmpdir) / "overlay.json"
+            overlay.write_text(
+                json.dumps(
+                    {
+                        "headline": "Desk Board Live",
+                        "wifi_ssid": "Office-5G",
+                        "wifi_rssi_dbm": -48,
+                        "todos": [
+                            {"time_str": "10:00", "title": "Ship PR", "done": True, "tag": "DEV"},
+                            {"time_str": "14:00", "title": "Test frame", "done": False, "tag": "HW"},
+                        ],
+                        "weather": {
+                            "location": "Hangzhou",
+                            "condition": "Clear",
+                            "icon": "sun",
+                            "temp_c": 19.5,
+                            "high_c": 22.0,
+                            "low_c": 12.0,
+                            "humidity": 48,
+                            "wind_kmh": 8.5,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            hw_calls = [0]
+
+            def status_provider() -> dict[str, str]:
+                hw_calls[0] += 1
+                if hw_calls[0] == 1:
+                    return {"Battery": "86%", "MCU firmware": "v2.3"}
+                raise RuntimeError("frame asleep")
+
+            src = LocalSystemDataSource(
+                firmware_label="partial",
+                status_provider=status_provider,
+                overlay_path=overlay,
+                clock=lambda: datetime(2026, 12, 11, 8, 45, 0, tzinfo=timezone.utc),
+                telemetry_provider=lambda: (22.4, 53.1, "2d 05h 10m"),
+            )
+
+            s1 = src.fetch()
+            self.assertEqual(s1.time_hm, "08:45")
+            self.assertEqual(s1.date_str, "2026-12-11")
+            self.assertEqual(s1.headline, "Desk Board Live")
+            self.assertEqual(len(s1.todos), 2)
+            self.assertEqual(s1.weather.location, "Hangzhou")
+            self.assertEqual(s1.system.battery_pct, 86)
+            self.assertEqual(s1.system.firmware, "partial (v2.3)")
+            self.assertEqual(s1.system.cpu_pct, 22.4)
+            self.assertEqual(s1.system.mem_pct, 53.1)
+            self.assertEqual(s1.system.uptime_str, "2d 05h 10m")
+            self.assertFalse(s1.system.stale)
+            self.assertEqual(s1.revision, 1)
+
+            # Second fetch: hardware probe fails -> retains last known battery & marks stale
+            s2 = src.fetch()
+            self.assertEqual(s2.system.battery_pct, 86)
+            self.assertTrue(s2.system.stale)
+            self.assertEqual(s2.revision, 2)
+
+    def test_handles_missing_or_corrupt_overlay_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad = Path(tmpdir) / "bad.json"
+            bad.write_text("{not-json", encoding="utf-8")
+            src = LocalSystemDataSource(
+                overlay_path=bad,
+                clock=lambda: datetime(2026, 12, 11, 9, 0, 0, tzinfo=timezone.utc),
+                telemetry_provider=lambda: (5.0, 30.0, "10m"),
+            )
+            state = src.fetch()
+            self.assertEqual(state.time_hm, "09:00")
+            self.assertEqual(state.todos, ())
+            self.assertEqual(state.headline, "Live Pixer E-Ink Display")
 
 
 if __name__ == "__main__":
