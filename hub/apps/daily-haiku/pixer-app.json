@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "daily-haiku",
+  "name": "Daily Haiku Poster",
+  "version": "1.0.0",
+  "summary": "Daily rotating poster of classic public-domain Japanese haiku in minimalist typography.",
+  "description": "Cycles deterministically by calendar date through a curated anthology of 16 classic public-domain English haiku translations by Basho, Buson, Issa, and Shiki.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 720,
+  "preview_at": "2026-03-21T07:00:00Z",
+  "config": [
+    {
+      "name": "align",
+      "type": "string",
+      "default": "center",
+      "help": "Text alignment on the poster: center or left."
+    },
+    {
+      "name": "invert",
+      "type": "boolean",
+      "default": false,
+      "help": "Render dark background with light ink."
+    }
+  ],
+  "tags": [
+    "poetry",
+    "typography",
+    "offline"
+  ]
+}

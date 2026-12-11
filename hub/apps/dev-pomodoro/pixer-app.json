@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "dev-pomodoro",
+  "name": "Desk Focus Card",
+  "version": "1.0.0",
+  "summary": "Configurable developer desk status and focus session card with checklist and progress bar.",
+  "description": "Displays a clean e-paper focus card on your desk with a status badge, current goal, comma-separated task checklist, session progress bar, and UTC timestamp footer.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 15,
+  "preview_at": "2026-05-04T10:15:00Z",
+  "config": [
+    {
+      "name": "title",
+      "type": "string",
+      "default": "Deep Work Session",
+      "help": "Main heading shown at the top of the card."
+    },
+    {
+      "name": "status_badge",
+      "type": "string",
+      "default": "FOCUS",
+      "help": "Short status label displayed in the top-right badge."
+    },
+    {
+      "name": "goal",
+      "type": "string",
+      "default": "Ship clean, well-tested code without context switching.",
+      "help": "Primary objective shown above the task checklist."
+    },
+    {
+      "name": "tasks",
+      "type": "string",
+      "default": "Review PR,Ship feature,Write tests",
+      "help": "Comma-separated checklist items."
+    },
+    {
+      "name": "progress",
+      "type": "number",
+      "default": 0.65,
+      "help": "Session progress ratio between 0.0 and 1.0."
+    },
+    {
+      "name": "invert",
+      "type": "boolean",
+      "default": false,
+      "help": "Render dark background with light ink."
+    }
+  ],
+  "tags": [
+    "productivity",
+    "desk",
+    "offline"
+  ]
+}

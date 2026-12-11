@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "year-progress",
+  "name": "Year & Day Progress",
+  "version": "1.0.0",
+  "summary": "Minimal calendar progress card showing exact year, quarter, week, and day milestones.",
+  "description": "Computes exact year progress, quarter progress, ISO week number, and days elapsed or remaining from the current UTC timestamp. Works completely offline with zero external dependencies.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 60,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "title",
+      "type": "string",
+      "default": "Year Progress",
+      "help": "Card heading displayed at the top of the frame."
+    },
+    {
+      "name": "show_quarter",
+      "type": "boolean",
+      "default": true,
+      "help": "Include current quarter progress in the breakdown."
+    },
+    {
+      "name": "invert",
+      "type": "boolean",
+      "default": false,
+      "help": "Render dark background with light ink."
+    }
+  ],
+  "tags": [
+    "calendar",
+    "minimal",
+    "offline"
+  ]
+}
