@@ -21,3 +21,4 @@ misc/english/*.json
 build/
 *.egg-info/
 sim_output/
+hub/site/
