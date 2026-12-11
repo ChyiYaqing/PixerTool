@@ -66,6 +66,8 @@ def wrap(text: str, font: ImageFont.FreeTypeFont, width: float, max_lines: Optio
         for char in paragraph:
             if not line and broke and char.isspace():
                 continue  # no line starts with the space it broke at
+            if max_lines is not None and len(lines) == max_lines:
+                return lines[: max_lines - 1] + [_shorten(lines[max_lines - 1], font, width)]
             if not line or font.getlength(line + char) <= width:
                 line += char
                 continue
@@ -78,9 +80,9 @@ def wrap(text: str, font: ImageFont.FreeTypeFont, width: float, max_lines: Optio
                 line = "" if char.isspace() else char
             broke = True
         if line or not broke:
+            if max_lines is not None and len(lines) == max_lines:
+                return lines[: max_lines - 1] + [_shorten(lines[max_lines - 1], font, width)]
             lines.append(line)
-    if max_lines is not None and len(lines) > max_lines:
-        lines = lines[: max_lines - 1] + [_shorten(lines[max_lines - 1], font, width)]
     return lines
 
 

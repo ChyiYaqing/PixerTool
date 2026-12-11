@@ -146,12 +146,23 @@ def changed_box(previous: bytes, current: bytes) -> Optional[Region]:
     return Region(left * 2, top, (right - left) * 2, bottom - top)
 
 
-def plan(previous: Optional[bytes], current: bytes, firmware: str, clean: bool = False) -> Update:
+def plan(
+    previous: Optional[bytes],
+    current: bytes,
+    firmware: str,
+    clean: bool = False,
+    flash: bool = True,
+) -> Update:
     """How to bring the panel from previous to current. Both are packed frames."""
     if firmware not in FIRMWARE:
         raise ValueError(f"firmware must be one of {', '.join(FIRMWARE)}")
     if len(current) != FRAME_BYTES:
         raise ValueError(f"packed frame must be {FRAME_BYTES} bytes")
+    if not flash:
+        if clean:
+            raise ValueError("clean redraws always flash")
+        if firmware == "stock":
+            raise ValueError("stock firmware always flashes; pass flash=True")
     if clean:
         return Update("full", None, CLEAN, len(current))
     box = None
@@ -167,9 +178,13 @@ def plan(previous: Optional[bytes], current: bytes, firmware: str, clean: bool =
             region = _pixer.panel_region(box, *PANEL)
         except ValueError:  # too tall to send as whole blocks
             pass
-    if region is None or region.width * region.height > NEW_PICTURE * PANEL[0] * PANEL[1]:
+    if region is None:
+        return Update("full", None, REPLACE if flash else FAST, len(current))
+    if flash and region.width * region.height > NEW_PICTURE * PANEL[0] * PANEL[1]:
         return Update("full", None, REPLACE, len(current))
     if firmware == "partial":
+        if region.width * region.height >= PANEL[0] * PANEL[1]:
+            return Update("full", None, FAST, len(current))
         return Update("region", region, FAST, region.width * region.height // 2)
     return Update("full", None, FAST, len(current))
 
@@ -279,7 +294,13 @@ class Pixer:
             return _pixer.read_battery(self.host, self.port)
 
     def show(
-        self, image: Union[str, Path, object], *, clean: bool = False, fit: str = "cover", orientation: str = "auto"
+        self,
+        image: Union[str, Path, object],
+        *,
+        clean: bool = False,
+        flash: bool = True,
+        fit: str = "cover",
+        orientation: str = "auto",
     ) -> Update:
         """Show image: a PIL image at the panel size, in either orientation, or a file path.
 
@@ -288,8 +309,15 @@ class Pixer:
         --orientation. Both "none" (the default) and "bayer" keep changes
         local, so a clock tick on partial firmware can send a small rectangle.
         Bayer uses a fixed pattern to preserve intermediate tones.
+        Pass flash=False on partial/waveform firmware to always use the flash-free
+        waveform instead of falling back to a flashing redraw.
         """
-        return self._upload(*self._frame(image, fit, orientation), clean=clean)
+        if not flash:
+            if clean:
+                raise ValueError("clean redraws always flash")
+            if self.firmware == "stock":
+                raise ValueError("stock firmware always flashes; pass flash=True")
+        return self._upload(*self._frame(image, fit, orientation), clean=clean, flash=flash)
 
     def clear(self) -> Update:
         """Turn the whole panel white with the stock redraw, kept as the shown picture like show(..., clean=True)."""
@@ -359,7 +387,13 @@ class Pixer:
             _firmware.install(image, f"/sys/mcuimg{slot}.bin", self.host, self.port)
 
     def _upload(
-        self, current: bytes, width: int, height: int, update: Optional[Update] = None, clean: bool = False
+        self,
+        current: bytes,
+        width: int,
+        height: int,
+        update: Optional[Update] = None,
+        clean: bool = False,
+        flash: bool = True,
     ) -> Update:
         """Send update, or with none the change show plans; then keep current as the shown picture, but not after send's rectangle."""
         planned = update is None
@@ -368,10 +402,10 @@ class Pixer:
             shown = None
             if planned:
                 shown = shown_frame(frame)
-                update = plan(shown.picture if shown else None, current, self.firmware, clean)
+                update = plan(shown.picture if shown else None, current, self.firmware, clean, flash=flash)
                 if update.kind == "none":
                     return update
-                if update.waveform == FAST and self._due(shown):
+                if flash and update.waveform == FAST and self._due(shown):
                     update = Update("full", None, REPLACE, len(current))
             self._check_battery()
             data = current if update.region is None else _pixer.region_bytes(current, update.region)
@@ -385,7 +419,7 @@ class Pixer:
             )
             if update.waveform in (REPLACE, CLEAN):
                 notes = {"full-at": repr(time.time()), "fast": "0"}
-            elif planned and shown.full_at is not None:  # FAST needs a known picture, so shown is set
+            elif planned and shown is not None and shown.full_at is not None:  # FAST keeps prior flash timestamp when known
                 notes = {"full-at": repr(shown.full_at), "fast": str(shown.fast + 1)}
             else:  # not counting: send's other waveforms, or show with no limits on a picture from another upload
                 notes = None
