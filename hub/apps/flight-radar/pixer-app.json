@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "flight-radar",
+  "name": "Flight Radar",
+  "version": "1.0.0",
+  "summary": "The flights over a place on a range-ring map with coastline, and a list of them by distance beside it.",
+  "description": "Asks adsb.fi's open ADS-B data for the aircraft within a radius of a point (Narita by default) and draws each one as a small plane pointing along its track, labelled with its flight number, on a map with range rings, bearings, airports and Natural Earth's coastline. Beside the map is the list of flights, nearest first, with altitude in hundreds of feet and distance in nautical miles. The coastline (10 MB) is downloaded once to the app's data directory; if that fails the map is drawn without it and the next run tries again.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": ["opendata.adsb.fi", "raw.githubusercontent.com"],
+  "orientation": "landscape",
+  "refresh_minutes": 2,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "center_lat",
+      "type": "number",
+      "default": 35.77,
+      "help": "Latitude of the middle of the map, between -80 and 80 (default: Narita)."
+    },
+    {
+      "name": "center_lon",
+      "type": "number",
+      "default": 140.39,
+      "help": "Longitude of the middle of the map, between -180 and 180 (default: Narita)."
+    },
+    {
+      "name": "radius_nm",
+      "type": "number",
+      "default": 40,
+      "help": "Nautical miles from the middle to the edge of the map, 5 to 250."
+    },
+    {
+      "name": "utc_offset_hours",
+      "type": "number",
+      "default": 9,
+      "help": "Hours added to UTC for the update time shown above the list (9 for Japan, 8 for Hong Kong or Taipei)."
+    }
+  ],
+  "tags": [
+    "aviation",
+    "map",
+    "radar",
+    "live-data"
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "progress-bar",
+  "name": "Progress Bar",
+  "version": "1.0.0",
+  "summary": "A title and a thick progress bar showing how many of a task's steps are done.",
+  "description": "Shows a title, a full-width progress bar and a percentage with the step count. Set done and steps from a script (pixer-hub run --set done=N) to report the progress of a deploy, a build or any job with a known number of steps. Works offline.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": null,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "title",
+      "type": "string",
+      "default": "Deploying PixerTool",
+      "help": "Heading shown above the bar."
+    },
+    {
+      "name": "done",
+      "type": "integer",
+      "default": 3,
+      "help": "Steps finished so far, from 0 to steps."
+    },
+    {
+      "name": "steps",
+      "type": "integer",
+      "default": 5,
+      "help": "Total number of steps (at least 1)."
+    }
+  ],
+  "tags": [
+    "progress",
+    "status",
+    "offline"
+  ]
+}

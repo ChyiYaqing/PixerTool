@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "agent-board",
+  "name": "Agent Sessions Board",
+  "version": "1.0.0",
+  "summary": "Your active Claude Code, Antigravity and Codex sessions: state, model, context, and the latest reply or question.",
+  "description": "Reads the coding agents' session transcripts on the computer running pixer-hub and lists up to seven sessions active in the last few minutes, newest first. Each row shows the agent, the project, the model, whether it is thinking, running a tool, waiting for your reply or asking you a question, context size, cache hit rate, subagent count, and a preview of the latest reply, prompt or question. Sessions waiting on you are drawn bold. Reads only local transcript files; no network.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "claude_projects",
+      "type": "string",
+      "default": "~/.claude/projects",
+      "help": "Claude Code transcripts folder; ~ expands to your home directory."
+    },
+    {
+      "name": "antigravity_brain",
+      "type": "string",
+      "default": "~/.gemini/antigravity-cli/brain",
+      "help": "Antigravity brain folder; ~ expands to your home directory."
+    },
+    {
+      "name": "codex_sessions",
+      "type": "string",
+      "default": "~/.codex/sessions",
+      "help": "Codex sessions folder; ~ expands to your home directory."
+    },
+    {
+      "name": "active_minutes",
+      "type": "integer",
+      "default": 15,
+      "help": "Show sessions whose transcript changed within this many minutes (at least 1)."
+    }
+  ],
+  "tags": [
+    "ai",
+    "agents",
+    "developer",
+    "monitor"
+  ]
+}
