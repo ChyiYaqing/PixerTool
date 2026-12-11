@@ -1,6 +1,9 @@
 import contextlib
 import importlib.util
 import io
+import json
+import os
+import re
 import shutil
 import socket
 import struct
@@ -50,6 +53,32 @@ class PixerEncodingTests(unittest.TestCase):
             pixer_upload.dither_16_levels(gray, 8, 1),
             bytearray(range(8)),
         )
+
+    def test_bayer_preserves_exact_gray_levels_at_every_matrix_position(self):
+        row = b"".join(bytes([value]) * 4 for value in range(0, 256, 17))
+        expected = b"".join(bytes([level]) * 4 for level in range(16))
+        self.assertEqual(pixer_upload.quantize_gray(row * 4, 64, 4, "bayer"), expected * 4)
+
+    def test_bayer_patterns_approximate_the_average_brightness_of_a_gradient(self):
+        row = b"".join(bytes([gray]) * 4 for gray in range(256))
+        levels = pixer_upload.quantize_gray(row * 4, len(row), 4, "bayer")
+        flat = pixer_upload.quantize_gray(row * 4, len(row), 4, "none")
+        bayer_max_error = flat_max_error = 0
+        for gray in range(256):
+            tile = [levels[y * len(row) + gray * 4 + x] for y in range(4) for x in range(4)]
+            bayer_max_error = max(bayer_max_error, abs(sum(tile) * 17 / 16 - gray))
+            flat_max_error = max(flat_max_error, abs(flat[gray * 4] * 17 - gray))
+            if gray == 128:
+                self.assertEqual(set(tile), {7, 8})
+                self.assertEqual(len(set(flat[gray * 4:gray * 4 + 4])), 1)
+        self.assertLessEqual(bayer_max_error, 17 / 32)
+        self.assertEqual(flat_max_error, 8)
+
+    def test_bayer_handles_partial_matrix_rows_and_rejects_a_short_buffer(self):
+        levels = pixer_upload.quantize_gray(bytes([9]) * 15, 3, 5, "bayer")
+        self.assertEqual(levels, bytes([1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]))
+        with self.assertRaisesRegex(ValueError, "expected 15"):
+            pixer_upload.quantize_gray(bytes(14), 3, 5, "bayer")
 
     def test_rgb_to_gray_matches_android_integer_weights(self):
         rgb = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
@@ -203,14 +232,15 @@ class DitherTests(unittest.TestCase):
     def test_other_methods_use_the_rounded_grayscale(self):
         self.assertEqual(self.payload("none"), bytes.fromhex("11111111"))
         self.assertEqual(self.payload("floyd-steinberg"), bytes.fromhex("01011010"))
+        self.assertEqual(self.payload("bayer"), bytes.fromhex("01011010"))
 
     def test_cli_passes_the_dither_method_through(self):
         with unittest.mock.patch.object(pixer_upload, "build_payload") as build, \
                 unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
             build.return_value = (b"\x00", 2, 1)
-            status = pixer_upload.main([__file__, "--dry-run", "--dither", "atkinson"])
+            status = pixer_upload.main([__file__, "--dry-run", "--dither", "bayer"])
         self.assertEqual(status, 0)
-        build.assert_called_once_with(Path(__file__), "auto", "cover", "atkinson")
+        build.assert_called_once_with(Path(__file__), "auto", "cover", "bayer")
 
     def test_cli_rejects_an_unknown_method(self):
         with unittest.mock.patch("sys.stderr", new_callable=io.StringIO), \
@@ -272,8 +302,8 @@ class TestCardTests(unittest.TestCase):
 
 
 class ImageSizeTests(unittest.TestCase):
-    def probe(self, stdout):
-        result = unittest.mock.Mock(stdout=stdout, stderr="")
+    def probe(self, stdout, returncode=0, stderr=""):
+        result = unittest.mock.Mock(stdout=stdout, stderr=stderr, returncode=returncode)
         with unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffprobe"), \
                 unittest.mock.patch.object(pixer_upload.subprocess, "run", return_value=result):
             return pixer_upload.probe_image_size(Path("photo.jpg"))
@@ -286,6 +316,102 @@ class ImageSizeTests(unittest.TestCase):
             with self.subTest(rotation=rotation):
                 stdout = f"width=4032\nheight=3024\nrotation={rotation}\n"
                 self.assertEqual(self.probe(stdout), (3024, 4032))
+
+    def probe_heif(self, payload, returncode=0, stderr=""):
+        fixture = Path(__file__).parent / "fixtures" / "grid-rotated.heic"
+        stdout = payload if isinstance(payload, str) else json.dumps(payload)
+        result = unittest.mock.Mock(stdout=stdout, stderr=stderr, returncode=returncode)
+        with unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffprobe"), \
+                unittest.mock.patch.object(pixer_upload, "run_tool", return_value=result):
+            return pixer_upload.probe_image_size(fixture)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_real_heif_primary_image_and_rotated_grid(self):
+        version = subprocess.run(
+            ["ffprobe", "-version"], capture_output=True, text=True, check=False
+        ).stdout
+        match = re.search(r"ffprobe version n?(\d+)\.(\d+)", version)
+        if match and (int(match.group(1)), int(match.group(2))) < (7, 1):
+            self.skipTest(f"needs ffmpeg 7.1+ for HEIF Tile Grid (found {match.group(1)}.{match.group(2)})")
+        fixtures = Path(__file__).parent / "fixtures"
+        for name, size, expected_bands in (
+            ("plain.heic", (96, 64), (0, 255)),
+            ("grid-rotated.heic", (64, 192), (255, 0, 255, 0)),
+        ):
+            with self.subTest(name=name):
+                path = fixtures / name
+                try:
+                    self.assertEqual(pixer_upload.probe_image_size(path), size)
+                except pixer_upload.PixerError as exc:
+                    if "No match for section 'stream_group" in str(exc):
+                        self.skipTest(str(exc))
+                    raise
+                rgb = pixer_upload.convert_to_rgb(path, *size)
+                self.assertEqual(len(rgb), size[0] * size[1] * 3)
+                if len(expected_bands) == 2:
+                    values = [rgb[x * 3] for x in (24, 72)]
+                else:
+                    values = [rgb[y * size[0] * 3] for y in (24, 72, 120, 168)]
+                self.assertEqual([255 if value > 128 else 0 for value in values], list(expected_bands))
+
+    def test_heif_reports_when_ffprobe_lacks_grid_support(self):
+        with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg 7.1\\+ with HEIF grid and HEVC support"):
+            self.probe_heif("", returncode=1, stderr="No match for section 'stream_group'")
+
+    def test_heif_grid_rejects_oversized_coded_canvas_and_excess_tiles(self):
+        def grid(width, height, coded_width, coded_height, nb_tiles, group_type="Tile Grid"):
+            return {
+                "stream_groups": [{
+                    "index": 0,
+                    "type": group_type,
+                    "disposition": {"default": 1},
+                    "components": [{
+                        "nb_tiles": nb_tiles,
+                        "width": width,
+                        "height": height,
+                        "coded_width": coded_width,
+                        "coded_height": coded_height,
+                    }],
+                }]
+            }
+
+        with self.assertRaisesRegex(pixer_upload.PixerError, "pixel limit"):
+            self.probe_heif(grid(1000, 1000, 20_000, 20_000, 4))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "limit is 512"):
+            self.probe_heif(grid(1000, 1000, 1000, 1000, pixer_upload.MAX_HEIF_TILES + 1))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "limit is 512"):
+            self.probe_heif(grid(1000, 1000, 1000, 1000, 0))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg 7.1\\+"):
+            self.probe_heif(grid(1000, 1000, -100, -100, 4))
+        with self.assertRaisesRegex(pixer_upload.PixerError, "install ffmpeg 7.1\\+"):
+            self.probe_heif(grid(1000, 1000, 1000, 1000, 4, group_type="Still Image"))
+
+    def test_heif_rotation_and_malformed_metadata(self):
+        def still(rotation):
+            return {
+                "streams": [{
+                    "index": 0,
+                    "codec_type": "video",
+                    "width": 400,
+                    "height": 200,
+                    "nb_frames": "1",
+                    "disposition": {"default": 1},
+                    "side_data_list": [{"rotation": rotation}],
+                }]
+            }
+
+        for rotation, expected in ((-90, (200, 400)), (270, (200, 400)), (45, (400, 200)), (180, (400, 200))):
+            with self.subTest(rotation=rotation):
+                self.assertEqual(self.probe_heif(still(rotation)), expected)
+        for bad in (
+            still("nan"),
+            still("inf"),
+            {"stream_groups": [{"index": 0, "type": "Tile Grid", "disposition": {"default": 1}}]},
+            {"streams": [{"index": 0, "codec_type": "video", "disposition": {"default": 1}, "nb_frames": "1"}]},
+            "{not json",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(pixer_upload.PixerError):
+                self.probe_heif(bad)
 
     def test_tilted_display_matrix_keeps_its_size(self):
         self.assertEqual(self.probe("width=400\nheight=200\nrotation=45\n"), (400, 200))
@@ -327,6 +453,31 @@ class ImageSizeTests(unittest.TestCase):
         with self.assertRaisesRegex(pixer_upload.PixerError, "could not read image dimensions"):
             self.probe("")
 
+    def test_na_rotation_is_treated_as_unrotated(self):
+        self.assertEqual(self.probe("width=400\nheight=200\nrotation=N/A\n"), (400, 200))
+
+    def test_infinite_rotation_reports_an_unreadable_image(self):
+        with self.assertRaisesRegex(pixer_upload.PixerError, "could not read image dimensions"):
+            self.probe("width=400\nheight=200\nrotation=inf\n")
+
+    def test_nonzero_ffprobe_exit_fails_even_with_partial_stdout(self):
+        with self.assertRaisesRegex(pixer_upload.PixerError, "corrupt header"):
+            self.probe("width=400\nheight=200\n", returncode=1, stderr="corrupt header")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_leading_dash_filename_is_handled_safely(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "-dash.pgm"
+            target.write_bytes(b"P5\n4 4\n255\n" + bytes(16))
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(folder)
+                self.assertEqual(pixer_upload.probe_image_size(Path("-dash.pgm")), (4, 4))
+                rgb = pixer_upload.convert_to_rgb(Path("-dash.pgm"), 4, 4)
+                self.assertEqual(len(rgb), 4 * 4 * 3)
+            finally:
+                os.chdir(old_cwd)
+
 
 class TerminalStream(io.StringIO):
     """A StringIO that claims to be a terminal."""
@@ -338,14 +489,15 @@ class TerminalStream(io.StringIO):
 class ProgressTests(unittest.TestCase):
     def test_redirected_output_stays_line_based(self):
         stream = io.StringIO()
-        progress = pixer_upload.Progress(1000, stream=stream)
-        for count in range(100, 1001, 100):
-            progress.sent(count)
+        total = 10 * 1024 * 1024
+        progress = pixer_upload.Progress(total, stream=stream)
+        for step in range(1, 11):
+            progress.sent((total * step) // 10)
         progress.close()
         lines = stream.getvalue().splitlines()
         self.assertEqual(len(lines), 10)
-        self.assertEqual(lines[0], "Sent 10% (0.00/0.00 MB)")
-        self.assertEqual(lines[-1], "Sent 100% (0.00/0.00 MB)")
+        self.assertEqual(lines[0], "Sent 10% (1.00/10.00 MB)")
+        self.assertEqual(lines[-1], "Sent 100% (10.00/10.00 MB)")
         self.assertNotIn("\r", stream.getvalue())
 
     def test_terminal_output_redraws_one_line(self):
@@ -822,9 +974,12 @@ class MinimumBatteryTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.mocks["build_payload"].return_value = (b"\x00" * 4, 4, 2)
         self.mocks["upload_payload"].return_value = b"#end1#"
-        self.out = unittest.mock.patch("sys.stdout", new_callable=io.StringIO).start()
-        self.err = unittest.mock.patch("sys.stderr", new_callable=io.StringIO).start()
-        self.addCleanup(unittest.mock.patch.stopall)
+        out_patch = unittest.mock.patch("sys.stdout", new_callable=io.StringIO)
+        err_patch = unittest.mock.patch("sys.stderr", new_callable=io.StringIO)
+        self.out = out_patch.start()
+        self.err = err_patch.start()
+        self.addCleanup(out_patch.stop)
+        self.addCleanup(err_patch.stop)
         pixer_upload.SHOWN_PATH.unlink(missing_ok=True)
 
     def battery(self, level):
@@ -951,6 +1106,9 @@ class RegionTests(unittest.TestCase):
     def test_a_region_outside_the_image_is_refused(self):
         with self.assertRaises(ValueError):
             pixer_upload.panel_region(pixer_upload.Region(1800, 0, 100, 10), *pixer_upload.LANDSCAPE_SIZE)
+        for bad in ((-1, 0, 10, 10), (0, -1, 10, 10), (0, 0, 0, 10), (0, 0, 10, 0)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pixer_upload.panel_region(pixer_upload.Region(*bad), *pixer_upload.LANDSCAPE_SIZE)
 
     def test_region_bytes_hold_the_pixels_of_the_rectangle(self):
         width, height = pixer_upload.PORTRAIT_SIZE
@@ -1005,6 +1163,12 @@ class FrameLockTests(unittest.TestCase):
             with pixer_upload.frame_lock("10.0.0.6", 6000, wait=0):
                 pass
 
+    def test_invalid_lock_hosts_are_refused(self):
+        for bad in ("", "10.0.0.0/24", "../escape", "a\\b", "bad\x00host"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                with pixer_upload.frame_lock(bad, 6000, wait=0):
+                    pass
+
     def test_a_waiter_gets_the_frame_when_the_holder_finishes(self):
         holding = pixer_upload.frame_lock("10.0.0.5", 6000, wait=0)
         holding.__enter__()
@@ -1017,13 +1181,19 @@ class FrameLockTests(unittest.TestCase):
                 pass
 
     def test_waiting_never_sleeps_past_the_deadline(self):
+        now = [100.0]
+
+        def fake_sleep(seconds):
+            now[0] += seconds
+
         with pixer_upload.frame_lock("10.0.0.5", 6000, wait=0), \
-                unittest.mock.patch.object(pixer_upload.time, "sleep") as sleep:
+                unittest.mock.patch.object(pixer_upload.time, "monotonic", side_effect=lambda: now[0]), \
+                unittest.mock.patch.object(pixer_upload.time, "sleep", side_effect=fake_sleep) as sleep:
             with self.assertRaises(pixer_upload.FrameBusy):
                 with pixer_upload.frame_lock("10.0.0.5", 6000, wait=0.05):
                     pass
-        self.assertTrue(sleep.call_args_list)
-        self.assertTrue(all(call.args[0] <= 0.05 for call in sleep.call_args_list))
+        self.assertEqual(len(sleep.call_args_list), 1)
+        self.assertAlmostEqual(sleep.call_args_list[0].args[0], 0.05)
 
     def test_another_process_holding_the_frame_is_seen(self):
         script = (
@@ -1041,7 +1211,20 @@ class FrameLockTests(unittest.TestCase):
             [sys.executable, "-c", script, str(MODULE_PATH), str(pixer_upload.LOCK_DIR)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         )
-        self.addCleanup(holder.wait, 5)
+
+        def cleanup_holder():
+            for pipe in (holder.stdin, holder.stdout):
+                if pipe and not pipe.closed:
+                    pipe.close()
+            if holder.poll() is None:
+                holder.terminate()
+                try:
+                    holder.wait(5)
+                except subprocess.TimeoutExpired:
+                    holder.kill()
+                    holder.wait(5)
+
+        self.addCleanup(cleanup_holder)
         self.assertEqual(holder.stdout.readline(), "held\n")
 
         with self.assertRaises(pixer_upload.FrameBusy):
@@ -1054,21 +1237,59 @@ class FrameLockTests(unittest.TestCase):
             pass
 
 
+class ConvertTests(unittest.TestCase):
+    def test_ffmpeg_failure_and_short_output_are_reported(self):
+        cases = (
+            (1, b"x" * 12, b"corrupt picture", "ffmpeg conversion failed: corrupt picture"),
+            (0, b"x" * 11, b"", "ffmpeg returned 11 bytes; expected 12"),
+        )
+        for code, stdout, stderr, error in cases:
+            with self.subTest(code=code), \
+                    unittest.mock.patch.object(pixer_upload.shutil, "which", return_value="ffmpeg"), \
+                    unittest.mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                        ["ffmpeg"], code, stdout, stderr
+                    )), self.assertRaisesRegex(pixer_upload.PixerError, error):
+                pixer_upload.convert_to_rgb(Path("photo.jpg"), 2, 2)
+
+
 class TransferFailureTests(unittest.TestCase):
+    def test_multi_chunk_upload_and_split_acknowledgement(self):
+        size = pixer_upload.CHUNK_SIZE
+        payload = b"x" * size + b"y" * size + b"tail"
+        sock = ScriptedSocket({b"#MOVE#d": [b"#en", b"d1#"]})
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            connect.return_value.__enter__.return_value = sock
+            ack = pixer_upload.upload_payload(payload, progress_stream=io.StringIO())
+        self.assertEqual(ack, b"#end1#")
+        self.assertEqual(sock.sent, [
+            pixer_upload.file_header(len(payload)), payload[:size], payload[size:2 * size], b"tail", b"#MOVE#d",
+        ])
+
+    def test_partial_acknowledgement_times_out(self):
+        sock = ScriptedSocket({b"#MOVE#d": [b"#end"]})
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            connect.return_value.__enter__.return_value = sock
+            with self.assertRaisesRegex(pixer_upload.PixerError, "image data was sent, but Pixer did not acknowledge"):
+                pixer_upload.upload_payload(b"image", ack_timeout=0.02, progress_stream=io.StringIO())
+
     def test_dropped_connection_reports_progress(self):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
+        listener.settimeout(5)
         port = listener.getsockname()[1]
 
         def hang_up():
-            connection, _ = listener.accept()
-            connection.close()
+            try:
+                connection, _ = listener.accept()
+                connection.close()
+            except OSError:
+                return
 
-        worker = threading.Thread(target=hang_up)
+        worker = threading.Thread(target=hang_up, daemon=True)
         worker.start()
+        self.addCleanup(worker.join, 5)
         self.addCleanup(listener.close)
-        self.addCleanup(worker.join)
 
         with self.assertRaises(pixer_upload.PixerError) as caught:
             pixer_upload.upload_payload(
@@ -1091,6 +1312,13 @@ class TransferFailureTests(unittest.TestCase):
             )
         self.assertEqual(ack, b"#end1#")
         self.assertEqual(sock.sent[-1], b"#MOVE#3")
+
+    def test_invalid_waveform_is_refused_before_connecting(self):
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+            for bad in ("", "dd", "x", "10"):
+                with self.subTest(waveform=bad), self.assertRaises(ValueError):
+                    pixer_upload.upload_payload(b"\x11" * 16, "10.1.7.102", 6000, waveform=bad)
+        connect.assert_not_called()
 
     def test_an_upload_forgets_the_shown_picture_before_the_panel_changes(self):
         pixer_upload.SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)

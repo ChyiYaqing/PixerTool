@@ -8,6 +8,7 @@ import contextlib
 import fcntl
 import getpass
 import ipaddress
+import json
 import math
 import os
 import secrets
@@ -16,6 +17,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import warnings
 import zlib
@@ -55,11 +57,24 @@ DIFFUSION_KERNELS = {
     "atkinson": tuple((dx, dy, 1 / 8) for dx, dy in ((1, 0), (2, 0), (-1, 1), (0, 1), (1, 1), (0, 2))),
     "none": (),
 }
-DITHER_METHODS = ("app", *DIFFUSION_KERNELS)
+DITHER_METHODS = ("app", *DIFFUSION_KERNELS, "bayer")
+# A 4 x 4 Bayer matrix. Compare the fraction between adjacent gray levels
+# to the midpoint of each threshold bin, using integer arithmetic.
+BAYER_TABLES = tuple(
+    tuple(bytes(value // 17 + (32 * (value % 17) > 17 * (2 * rank + 1))
+                for value in range(256)) for rank in row)
+    for row in ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+)
+WAVEFORMS = (*"0123456789", "d")
 FITS = ("cover", "contain")
 ORIENTATIONS = ("auto", "landscape", "portrait")
 # Refuses decompression bombs while allowing 48-megapixel phone photos.
 MAX_PIXELS = 100_000_000
+HEIF_BRANDS = (b"heic", b"heix", b"mif1")
+AVIF_BRANDS = (b"avif", b"avis")
+MAX_FTYP_SIZE = 4096
+MAX_HEIF_TILES = 512
+HEIF_INPUT = ("-f", "mov", "-enable_drefs", "0")
 FFMPEG_TIMEOUT = 60.0
 # Not tempfile.gettempdir(): TMPDIR differs between a macOS shell and cron, and
 # every process that talks to the frame must find the same lock.
@@ -86,6 +101,8 @@ def frame_lock(host: str, port: int, wait: float) -> Iterator[None]:
     The lock is a file shared by every PixerTool process on this computer.
     Waits up to `wait` seconds for another holder to finish.
     """
+    if not host or "/" in host or "\\" in host or "\x00" in host:
+        raise ValueError(f"invalid host for frame lock: {host!r}")
     path = LOCK_DIR / f"pixer-{host}-{port}.lock"
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
@@ -123,14 +140,104 @@ def run_tool(command: list[str], text: bool = False) -> subprocess.CompletedProc
         raise PixerError(f"{name} took longer than {FFMPEG_TIMEOUT:.0f} seconds") from exc
 
 
+def _ffmpeg_input(image_path: Path) -> str:
+    text = str(image_path)
+    return f"./{text}" if text.startswith("-") else text
+
+
+def is_heif(data: bytes) -> bool:
+    """Recognize still HEIF/HEIC brands within a complete leading ISO BMFF ftyp box."""
+    if data[4:8] != b"ftyp":
+        return False
+    size = int.from_bytes(data[:4], "big")
+    header = 8
+    if size == 1:
+        size = int.from_bytes(data[8:16], "big")
+        header = 16
+    if not header + 8 <= size <= min(len(data), MAX_FTYP_SIZE) or (size - header) % 4:
+        return False
+    major = data[header:header + 4]
+    if major in (b"isom", b"mp42", b"qt  ", *AVIF_BRANDS):
+        return False
+    brands = {major, *(data[offset:offset + 4] for offset in range(header + 8, size, 4))}
+    if brands.intersection(AVIF_BRANDS) and not brands.intersection((b"heic", b"heix")):
+        return False
+    return bool(brands.intersection(HEIF_BRANDS))
+
+
+def _is_heif_file(image_path: Path) -> bool:
+    try:
+        with image_path.open("rb") as image:
+            return is_heif(image.read(MAX_FTYP_SIZE))
+    except OSError:
+        return False  # keep the normal ffmpeg error for missing or unreadable files
+
+
+def _probe_heif(ffprobe: str, image_path: Path) -> tuple[str, int, int]:
+    """Get the primary still image or grid and its displayed dimensions."""
+    result = run_tool([
+        ffprobe, "-v", "error", "-protocol_whitelist", "file", *HEIF_INPUT,
+        "-max_pixels", str(MAX_PIXELS), "-show_entries",
+        "stream=index,codec_type,width,height,nb_frames,duration_ts:stream_disposition=default:"
+        "stream_side_data=rotation:stream_group=index,type:stream_group_components:"
+        "stream_group_disposition=default:stream_group_side_data=rotation",
+        "-of", "json", "-i", _ffmpeg_input(image_path),
+    ], text=True)
+    error = "could not read HEIC/HEIF image; install ffmpeg 7.1+ with HEIF grid and HEVC support"
+    if result.returncode:
+        detail = result.stderr.strip()
+        raise PixerError(f"{error}: {detail}" if detail else error)
+    try:
+        metadata = json.loads(result.stdout)
+        groups = metadata.get("stream_groups", ())
+        primary = next((g for g in groups if g.get("disposition", {}).get("default")), None)
+        if primary is not None:
+            if primary["type"] != "Tile Grid":
+                raise ValueError("unsupported HEIF stream group")
+            selector = f"g:{int(primary['index'])}"
+            dimensions = primary["components"][0]
+            nb_tiles = int(dimensions["nb_tiles"])
+            if nb_tiles <= 0 or nb_tiles > MAX_HEIF_TILES:
+                raise PixerError(
+                    f"HEIC/HEIF tile grid has {nb_tiles} tiles; limit is {MAX_HEIF_TILES}"
+                )
+            coded_width, coded_height = int(dimensions["coded_width"]), int(dimensions["coded_height"])
+            if coded_width <= 0 or coded_height <= 0:
+                raise ValueError("invalid HEIF coded dimensions")
+            coded = coded_width * coded_height
+        else:
+            primary = next(s for s in metadata["streams"] if s["codec_type"] == "video"
+                           and s.get("disposition", {}).get("default")
+                           and s.get("nb_frames") == "1" and "duration_ts" not in s)
+            selector = str(int(primary["index"]))
+            dimensions, coded = primary, 0
+        width, height = int(dimensions["width"]), int(dimensions["height"])
+        rotation = next((float(side["rotation"]) for side in primary.get("side_data_list", ())
+                         if "rotation" in side), 0.0)
+        if not math.isfinite(rotation):
+            raise ValueError("non-finite HEIF rotation")
+    except (KeyError, IndexError, TypeError, ValueError, StopIteration) as exc:
+        raise PixerError(error) from exc
+    if width <= 0 or height <= 0 or max(width * height, coded) > MAX_PIXELS:
+        raise PixerError(f"HEIC/HEIF image dimensions exceed the {MAX_PIXELS}-pixel limit or are invalid")
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
+    return selector, width, height
+
+
 def probe_image_size(image_path: Path) -> tuple[int, int]:
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
         raise PixerError("ffprobe was not found; install ffmpeg first")
+    if _is_heif_file(image_path):
+        _, width, height = _probe_heif(ffprobe, image_path)
+        return width, height
     command = [
         ffprobe,
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
         "-max_pixels",
         str(MAX_PIXELS),
         "-select_streams",
@@ -141,16 +248,21 @@ def probe_image_size(image_path: Path) -> tuple[int, int]:
         "frame=width,height:frame_side_data=rotation",
         "-of",
         "default=noprint_wrappers=1",
-        str(image_path),
+        "-i",
+        _ffmpeg_input(image_path),
     ]
     result = run_tool(command, text=True)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or "unsupported or unreadable image"
+        raise PixerError(f"could not read image dimensions: {detail}")
     fields = dict(
         line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
     )
     try:
         width, height = int(fields["width"]), int(fields["height"])
-        rotation = int(float(fields.get("rotation", "0")))
-    except (KeyError, ValueError) as exc:
+        raw_rotation = fields.get("rotation", "0").strip()
+        rotation = 0 if raw_rotation in ("", "N/A") else int(float(raw_rotation))
+    except (KeyError, ValueError, OverflowError) as exc:
         detail = result.stderr.strip() or "unsupported or unreadable image"
         raise PixerError(f"could not read image dimensions: {detail}") from exc
     if width <= 0 or height <= 0:
@@ -186,16 +298,29 @@ def convert_to_rgb(
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=white,format=rgb24"
         )
+    input_format = ()
+    filters = ("-vf", transform)
+    if _is_heif_file(image_path):
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            raise PixerError("ffprobe was not found; install ffmpeg first")
+        selector, _, _ = _probe_heif(ffprobe, image_path)
+        input_format = HEIF_INPUT
+        # ffmpeg builds its own complex filtergraph for a grid, so connect
+        # the resize to its output instead of using a simple -vf filter.
+        filters = ("-filter_complex", f"[0:{selector}]{transform}[photo]", "-map", "[photo]")
     command = [
         ffmpeg,
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        *input_format,
         "-max_pixels",
         str(MAX_PIXELS),
         "-i",
-        str(image_path),
-        "-vf",
-        transform,
+        _ffmpeg_input(image_path),
+        *filters,
         "-frames:v",
         "1",
         "-f",
@@ -207,6 +332,8 @@ def convert_to_rgb(
     result = run_tool(command)
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
+        if input_format:
+            raise PixerError(f"could not decode HEIC/HEIF with this ffmpeg build: {detail}")
         raise PixerError(f"ffmpeg conversion failed: {detail}")
     expected = width * height * 3
     if len(result.stdout) != expected:
@@ -365,7 +492,7 @@ def remember_shown(
     payload: bytes, width: int, height: int, frame: str = "", notes: Optional[dict[str, str]] = None
 ) -> None:
     """Keep a picture of what was just uploaded, as frame shows it. Never fails the upload."""
-    fresh = SHOWN_PATH.with_name(f"{SHOWN_PATH.name}.{os.getpid()}.new")  # its own, even beside another upload
+    fresh = SHOWN_PATH.with_name(f"{SHOWN_PATH.name}.{os.getpid()}.{threading.get_ident()}.new")
     try:
         SHOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
         fresh.write_bytes(gray_png(unpack_4bit(payload, width, height), width, height, frame, notes))
@@ -396,6 +523,17 @@ def quantize_gray(gray: bytes, width: int, height: int, dither: str = "app") -> 
     """Reduce gray pixels, as rgb_to_gray gives them for this dither, to the panel's 16 gray levels."""
     if dither == "app":
         return dither_16_levels(gray, width, height)
+    if dither == "bayer":
+        expected = width * height
+        if len(gray) != expected:
+            raise ValueError(f"gray buffer is {len(gray)} bytes; expected {expected}")
+        levels = bytearray(expected)
+        for row in range(height):
+            start = row * width
+            end = start + width
+            for column, table in enumerate(BAYER_TABLES[row % 4]):
+                levels[start + column:end:4] = gray[start + column:end:4].translate(table)
+        return levels
     return diffuse_16_levels(gray, width, height, dither)
 
 
@@ -454,6 +592,8 @@ def parse_region(text: str) -> Region:
 def panel_region(region: Region, width: int, height: int) -> Region:
     """Map a rectangle of a width x height image onto the packed panel, grown to what the firmware loads."""
     x, y, w, h = region
+    if min(x, y) < 0 or min(w, h) < 1:
+        raise ValueError("region needs x and y from 0, and width and height from 1")
     if x + w > width or y + h > height:
         raise ValueError(f"region {x},{y},{w},{h} does not fit the {width}x{height} image")
     if width < height:  # pack_4bit turns image column c into panel row width - 1 - c
@@ -478,7 +618,7 @@ def region_bytes(payload: bytes, region: Region) -> bytes:
     )
 
 
-def file_header(payload_length: int, region: Region | None = None) -> bytes:
+def file_header(payload_length: int, region: Optional[Region] = None) -> bytes:
     if payload_length < 0 or payload_length > 99_999_999:
         raise ValueError("payload length does not fit the Pixer header")
     if region is not None:
@@ -551,7 +691,7 @@ class Progress:
             self.dirty = False
 
 
-def local_source_address(host: str) -> str | None:
+def local_source_address(host: str) -> Optional[str]:
     """Address this computer would use to reach host; no packets are sent."""
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -805,8 +945,10 @@ def upload_payload(
     ack_timeout: float = 180.0,
     progress_stream=None,
     waveform: str = "d",
-    region: Region | None = None,
+    region: Optional[Region] = None,
 ) -> bytes:
+    if waveform not in WAVEFORMS:
+        raise ValueError(f"waveform must be one of {', '.join(WAVEFORMS)}")
     header = file_header(len(payload), region)
     sent = 0
     progress = Progress(len(payload), stream=progress_stream)
@@ -930,7 +1072,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     host_given = args.host is not None
     if not host_given:
@@ -996,7 +1138,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {label}: {value}")
             return 0
         if args.image is None:
-            raise PixerError("an image path is required unless --probe is used")
+            raise PixerError("an image path is required unless --probe, --status, --discover, or --setup-wifi is used")
         if not args.image.is_file():
             raise PixerError(f"image does not exist: {args.image}")
         with nullcontext() if args.dry_run else frame_lock(args.host, args.port, LOCK_WAIT):

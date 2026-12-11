@@ -14,12 +14,15 @@ hidden by the same rule. Logs carry counts, never content.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import email
+import email.errors
 import email.policy
 import email.utils
 import fcntl
 import html
+import http.client
 import imaplib
 import json
 import re
@@ -54,6 +57,8 @@ SENSITIVE = re.compile(
     r"\bCVV\b|passcode|password|\bbank\b|invoice|payment|[¥￥$€£]\s?\d|\d\s?(?:元|美元|块)|\b(?:USD|CNY|RMB)\s?\d",
     re.IGNORECASE)
 HIDDEN = "含验证码或账户信息，已隐藏，请在手机上查看"
+PROXY_HEADER_MAX = 16 * 1024
+_FRAC_RE = re.compile(r"\.(\d+)")
 REASONS = {
     "review_requested": "请你评审", "mention": "提到了你", "team_mention": "提到了你的团队",
     "assign": "分配给了你", "author": "你发起的讨论有更新", "comment": "有新评论",
@@ -79,19 +84,31 @@ class GmailIMAP(imaplib.IMAP4_SSL):
         if not proxy or urllib.request.proxy_bypass_environment(self.host):
             return super()._create_socket(timeout)
         url = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+        if not url.hostname:
+            raise OSError("invalid https proxy URL")
         sock = socket.create_connection((url.hostname, url.port or 80), timeout)
-        target = f"{self.host}:{self.port}"
-        sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
-        reply = b""
-        while b"\r\n\r\n" not in reply:  # the server says nothing until TLS starts, so this reads only the proxy
-            chunk = sock.recv(1024)
-            if not chunk:
-                break
-            reply += chunk
-        if reply.split(b" ", 2)[1:2] != [b"200"]:
+        try:
+            target = f"{self.host}:{self.port}"
+            headers = [f"CONNECT {target} HTTP/1.1", f"Host: {target}"]
+            if url.username is not None:
+                creds = f"{urllib.parse.unquote(url.username)}:{urllib.parse.unquote(url.password or '')}"
+                token = base64.b64encode(creds.encode("utf-8")).decode("ascii")
+                headers.append(f"Proxy-Authorization: Basic {token}")
+            sock.sendall(("\r\n".join(headers) + "\r\n\r\n").encode("ascii"))
+            reply = b""
+            while b"\r\n\r\n" not in reply:  # the server says nothing until TLS starts, so this reads only the proxy
+                if len(reply) >= PROXY_HEADER_MAX:
+                    raise OSError(f"proxy response header for {target} exceeded {PROXY_HEADER_MAX} bytes")
+                chunk = sock.recv(1024)
+                if not chunk:
+                    break
+                reply += chunk
+            if reply.split(b" ", 2)[1:2] != [b"200"]:
+                raise OSError(f"proxy refused {target}: {reply.splitlines()[0] if reply else b'no reply'}")
+            return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
             sock.close()
-            raise OSError(f"proxy refused {target}: {reply.splitlines()[0] if reply else b'no reply'}")
-        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+            raise
 
 
 def uid_fetch(imap: imaplib.IMAP4, uid: bytes, what: str) -> list:
@@ -107,7 +124,9 @@ def gmail_messages(address: str, password: str, known: set[str]) -> tuple[list[d
     context = ssl.create_default_context()  # imaplib does not verify the certificate by default
     with GmailIMAP("imap.gmail.com", ssl_context=context, timeout=30) as imap:
         imap.login(address, password)
-        imap.select("INBOX", readonly=True)
+        sel_status, _ = imap.select("INBOX", readonly=True)
+        if sel_status != "OK":
+            raise imaplib.IMAP4.error("SELECT INBOX failed")
         status, data = imap.uid("SEARCH", "X-GM-RAW", f'"{GMAIL_QUERY}"')
         if status != "OK":
             raise imaplib.IMAP4.error("SEARCH failed")
@@ -120,7 +139,10 @@ def gmail_messages(address: str, password: str, known: set[str]) -> tuple[list[d
                          if isinstance(d, bytes) and b"RFC822.SIZE" in d), None)
             if meta is None:
                 continue
-            size = int(re.search(rb"RFC822\.SIZE (\d+)", meta).group(1))
+            size_match = re.search(rb"RFC822\.SIZE (\d+)", meta)
+            if size_match is None:
+                continue
+            size = int(size_match.group(1))
             # When Gmail received it: a sender can put anything in the Date header.
             received = imaplib.Internaldate2tuple(meta)
             when = dt.datetime.fromtimestamp(time.mktime(received), dt.timezone.utc) if received else \
@@ -128,7 +150,10 @@ def gmail_messages(address: str, password: str, known: set[str]) -> tuple[list[d
             part = "BODY.PEEK[]" if size <= MAX_MAIL_BYTES else "BODY.PEEK[HEADER]"
             raw = next((d[1] for d in uid_fetch(imap, uid, f"({part})") if isinstance(d, tuple) and b"BODY[" in d[0]), None)
             if raw is not None:
-                found.append(parse_mail(uid.decode(), raw, when))
+                try:
+                    found.append(parse_mail(uid.decode(), raw, when))
+                except (email.errors.MessageError, LookupError, ValueError, KeyError, TypeError) as exc:
+                    print(f"Gmail {uid.decode()}: skipped ({type(exc).__name__})", file=sys.stderr)
     return found, {f"gmail:{uid.decode()}" for uid in uids}
 
 
@@ -140,9 +165,10 @@ def parse_mail(uid: str, raw: bytes, when: dt.datetime) -> dict:
     for kind in ("plain", "html"):  # some mail has an empty plain part beside the real HTML one
         body = message.get_body(preferencelist=(kind,))
         try:
-            content = body.get_content() if body is not None else ""
+            raw_content = body.get_content() if body is not None else ""
         except (LookupError, ValueError):  # an unknown charset or a broken part
-            content = ""
+            raw_content = ""
+        content = raw_content.decode("utf-8", "replace") if isinstance(raw_content, bytes) else str(raw_content)
         content = " ".join((text(content) if kind == "html" else content).split())
         if content:
             break
@@ -189,7 +215,7 @@ def mattermost_posts(server: str, token: str) -> tuple[list[dict], set[str] | No
         direct = channel["type"] in ("D", "G")
         if not (direct or member["mention_count"]):
             continue
-        reply = api(f"/channels/{cid}/posts?since={since}")["posts"]
+        reply = api(f"/channels/{cid}/posts?since={since}").get("posts") or {}
         complete = complete and len(reply) < MATTERMOST_PAGE
         for post in reply.values():
             # "since" also returns older posts edited since. Plugins' posts have a type of their own.
@@ -227,8 +253,16 @@ def summarise(mail: dict, llm: str | None, model: str) -> str:
     return HIDDEN if SENSITIVE.search(line) else (line[:MAX_SUMMARY] or "（无主题）")
 
 
+def parse_iso(when: str) -> dt.datetime:
+    """Parse an ISO-8601 timestamp on Python 3.9+, handling Z and arbitrary fractional seconds."""
+    norm = _FRAC_RE.sub(lambda m: "." + (m.group(1) + "000000")[:6], when.strip())
+    if norm.endswith("Z"):
+        norm = norm[:-1] + "+00:00"
+    return dt.datetime.fromisoformat(norm)
+
+
 def ago(when: str, now: dt.datetime) -> str:
-    minutes = max(0, int((now - dt.datetime.fromisoformat(when)).total_seconds() // 60))
+    minutes = max(0, int((now - parse_iso(when)).total_seconds() // 60))
     if minutes < 60:
         return f"{minutes} 分钟前"
     return f"{minutes // 60} 小时前" if minutes < 24 * 60 else f"{minutes // (24 * 60)} 天前"
@@ -238,7 +272,7 @@ def newest_first(items: list[dict]) -> list[dict]:
     return sorted(items, key=lambda i: i["when"], reverse=True)
 
 
-def card_page(items: list[dict], now: dt.datetime, model: str) -> str:
+def card_page(items: list[dict], now: dt.datetime, model: str, llm_enabled: bool = True) -> str:
     newest = newest_first(items)
     rows = "".join(
         f'<li><div class="who"><span class="src">{html.escape(i["source"])}</span>{html.escape(i["who"])}'
@@ -246,6 +280,11 @@ def card_page(items: list[dict], now: dt.datetime, model: str) -> str:
         f'<div class="what">{html.escape(i["summary"])}</div></li>' for i in newest[:SHOWN])
     more = f"另有 {len(newest) - SHOWN} 条，请在手机上查看" if len(newest) > SHOWN else ""
     local = now.astimezone()
+    credit = (
+        f"邮件摘要由 {html.escape(model)} 在本地生成 · 敏感内容已隐藏"
+        if llm_enabled
+        else "本地显示原文标题 · 敏感内容已隐藏"
+    )
     return f"""<!doctype html><html lang="zh"><head><meta charset="utf-8"><style>
   html, body {{ margin:0; padding:0; }}
   body {{ width:1872px; height:1404px; background:#fff; color:#111; box-sizing:border-box; padding:80px 120px 70px;
@@ -263,7 +302,7 @@ def card_page(items: list[dict], now: dt.datetime, model: str) -> str:
 </style></head><body>
   <header><span><b>待处理</b>　{local.month}月{local.day}日 {local:%H:%M}</span><span>{len(newest)} 条新提醒</span></header>
   <ul>{rows}</ul>
-  <footer><span>{more}</span><span>邮件摘要由 {html.escape(model)} 在本地生成 · 敏感内容已隐藏</span></footer>
+  <footer><span>{more}</span><span>{credit}</span></footer>
 </body></html>"""
 
 
@@ -284,7 +323,41 @@ def write_json(path: Path, value) -> None:
 def read_state(directory: Path) -> dict:
     """What has been seen and what waits on the card, kept in one file so a power cut cannot split them."""
     path = directory / "state.json"
-    return json.loads(path.read_text()) if path.is_file() else {"seen": [], "pending": []}
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not isinstance(data, dict):
+        data = {}
+    seen, pending, taken = data.get("seen"), data.get("pending"), data.get("taken")
+    data["seen"] = [key for key in seen if isinstance(key, str)] if isinstance(seen, list) else []
+    data["pending"] = []
+    if isinstance(pending, list):
+        for item in pending:
+            if not isinstance(item, dict) or not all(
+                isinstance(item.get(field), str) for field in ("key", "source", "who", "summary", "when")
+            ):
+                continue
+            try:
+                if parse_iso(item["when"]).tzinfo is not None:
+                    data["pending"].append(item)
+            except ValueError:
+                continue
+    if data["pending"] != pending:
+        data["drawn"] = False
+    data["taken"] = {
+        name: keys for name, keys in taken.items()
+        if isinstance(keys, list) and all(isinstance(key, str) for key in keys)
+    } if isinstance(taken, dict) else {}
+    return data
+
+
+def _pair(lines: list[str], name: str) -> tuple[str, str]:
+    if len(lines) < 2:
+        raise ValueError(f"{name} credentials file needs two non-empty lines")
+    return lines[0], lines[1]
+
+
+def _gmail_fetch(lines: list[str], known: set[str]) -> tuple[list[dict], set[str]]:
+    address, password = _pair(lines, "gmail")
+    return gmail_messages(address, password.replace(" ", ""), known)
 
 
 def poll(directory: Path, config: Path, llm: str | None, model: str, chrome: str) -> list[dict]:
@@ -295,9 +368,9 @@ def poll(directory: Path, config: Path, llm: str | None, model: str, chrome: str
     seen, old = state["seen"], state["pending"]
     known = set(seen) | {i["key"] for i in old}
     # Google shows an app password in groups of four letters; the spaces are not part of it.
-    for name, fetch in (("Gmail", gmail and (lambda: gmail_messages(gmail[0], gmail[1].replace(" ", ""), known))),
+    for name, fetch in (("Gmail", gmail and (lambda: _gmail_fetch(gmail, known))),
                         ("GitHub", token and (lambda: github_notifications(token[0]))),
-                        ("Mattermost", mm and (lambda: mattermost_posts(mm[0], mm[1])))):
+                        ("Mattermost", mm and (lambda: mattermost_posts(*_pair(mm, "mattermost"))))):
         if not fetch:
             continue
         try:
@@ -332,7 +405,7 @@ def poll(directory: Path, config: Path, llm: str | None, model: str, chrome: str
         card.unlink(missing_ok=True)
     elif not state.get("drawn") or not card.is_file():
         fresh = directory / "pending.new.png"
-        render(card_page(pending, dt.datetime.now(dt.timezone.utc), model), fresh, chrome)
+        render(card_page(pending, dt.datetime.now(dt.timezone.utc), model, llm_enabled=bool(llm)), fresh, chrome)
         fresh.replace(card)
         write_json(state_file, {**state, "drawn": True})
     if failures and not unread:  # after the redraw, so a card cut short by a power cut still comes back
@@ -393,9 +466,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if (args.command == "done") != (args.card is not None):
         parser.error("CARD goes with done, and only with done")
-    args.directory.mkdir(parents=True, exist_ok=True)
+    args.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     args.directory.chmod(0o700)  # senders and summaries: yours alone
-    with open(args.directory / ".lock", "w") as lock:
+    with open(args.directory / ".lock", "a") as lock:
         try:
             # The commands never interleave. A poll can take minutes (mail, LLM, Chromium):
             # take does not wait, so the rotation shows its usual card, and a second poll skips its turn.
@@ -421,7 +494,7 @@ def main(argv: list[str] | None = None) -> int:
                 counts = {s: sum(i["source"] == s for i in new) for s in ("Gmail", "GitHub", "Mattermost")}
                 print(" ".join(f"{s} {n}" for s, n in counts.items() if n), "new")  # counts only, no content
             return 0
-        except (OSError, ValueError, RuntimeError, imaplib.IMAP4.error) as exc:
+        except (OSError, ValueError, RuntimeError, imaplib.IMAP4.error, http.client.HTTPException) as exc:
             print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
 

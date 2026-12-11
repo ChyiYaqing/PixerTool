@@ -262,6 +262,41 @@ class MainTests(unittest.TestCase):
             trending.main(["prepare", "d", "--llm", "http://a", "--ollama", "http://b"])
         self.assertEqual(exit_err.exception.code, 2)
 
+    def test_get_rejects_non_http_scheme_and_oversized_response(self):
+        with self.assertRaises(ValueError):
+            trending.get("file:///etc/passwd")
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value.read.return_value = b"x" * (trending.MAX_RESPONSE_BYTES + 1)
+        with mock.patch.object(trending.urllib.request, "urlopen", return_value=fake_resp):
+            with self.assertRaises(ValueError):
+                trending.get("https://example.com/huge")
+
+    def test_corrupt_next_pointer_resets_and_chat_validates_shape(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "01.png").write_bytes(b"a")
+            (root / "02.png").write_bytes(b"b")
+            (root / "next").write_text("not-a-number", encoding="utf-8")
+            self.assertEqual(trending.next_card(root), root / "01.png")
+            self.assertEqual((root / "next").read_text(encoding="utf-8"), "1")
+        with mock.patch.object(trending, "get", return_value=b'{"error":"bad model"}'):
+            with self.assertRaisesRegex(ValueError, "bad model"):
+                trending.chat("http://localhost:8080", "m", "sys", "usr", {})
+
+    def test_prepare_handles_current_directory_dot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "cards"
+            target.mkdir()
+            old_cwd = Path.cwd()
+            try:
+                __import__("os").chdir(target)
+                trending.write_card_set(Path("."), ["<html>1</html>"], {"day": "2026-12-08"}, "chrome",
+                                        lambda p, o, c: o.write_bytes(b"png"))
+            finally:
+                __import__("os").chdir(old_cwd)
+            self.assertTrue((target / "01.png").is_file())
+            self.assertTrue((target / "cards.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

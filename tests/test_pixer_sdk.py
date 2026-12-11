@@ -136,6 +136,34 @@ class PlanTests(unittest.TestCase):
         changed = frame(Picture().box(31, 7, 33, 9))
         self.assertEqual(pixer.changed_box(self.blank, changed), pixer.Region(30, 7, 4, 2))
 
+    def test_bayer_keeps_full_frame_changes_inside_the_edited_rectangle(self):
+        box = pixer.Region(30, 7, 38, 23)
+        before = GrayPicture(gray=128)
+        after = GrayPicture(gray=128).box(box.x, box.y, box.x + box.width, box.y + box.height, 65)
+        for method in ("bayer", "app", "floyd-steinberg", "atkinson"):
+            with self.subTest(method=method):
+                old_levels = pixer_upload.quantize_gray(before.tobytes(), WIDTH, HEIGHT, method)
+                new_levels = pixer_upload.quantize_gray(after.tobytes(), WIDTH, HEIGHT, method)
+                old = pixer_upload.pack_4bit(old_levels, WIDTH, HEIGHT)
+                new = pixer_upload.pack_4bit(new_levels, WIDTH, HEIGHT)
+                if method == "bayer":
+                    self.assertEqual(pixer.changed_box(old, new), box)
+                    for stride, old_data, new_data in ((WIDTH, old_levels, new_levels),
+                                                       (WIDTH // 2, old, new)):
+                        shift = WIDTH // stride
+                        self.assertEqual(new_data[:box.y * stride], old_data[:box.y * stride])
+                        self.assertEqual(new_data[(box.y + box.height) * stride:],
+                                         old_data[(box.y + box.height) * stride:])
+                        for y in range(box.y, box.y + box.height):
+                            row = y * stride
+                            start = row + box.x // shift
+                            end = start + box.width // shift
+                            self.assertEqual(new_data[row:start], old_data[row:start])
+                            self.assertEqual(new_data[end:row + stride], old_data[end:row + stride])
+                else:
+                    changed = pixer.changed_box(old, new)
+                    self.assertGreater(changed.y + changed.height, box.y + box.height)
+
 
 class ShowTests(unittest.TestCase):
     def setUp(self):
@@ -163,6 +191,15 @@ class ShowTests(unittest.TestCase):
         data, *_ = self.upload.call_args.args
         self.assertEqual(len(data), second.sent)
         self.assertEqual(self.upload.call_args.kwargs["region"], second.region)
+
+    def test_bayer_sends_a_region_on_a_mid_gray_background(self):
+        frame = pixer.Pixer("10.0.0.9", firmware="partial", dither="bayer")
+        first = frame.show(GrayPicture(gray=128))
+        second = frame.show(GrayPicture(gray=128).box(64, 64, 192, 160))
+        self.assertEqual((first.kind, second.kind), ("full", "region"))
+        self.assertEqual(pixer_upload.unpack_4bit(self.upload.call_args_list[0].args[0], WIDTH, HEIGHT),
+                         pixer_upload.quantize_gray(bytes([128]) * (WIDTH * HEIGHT), WIDTH, HEIGHT, "bayer"))
+        self.assertEqual(second.region, pixer.Region(64, 64, 128, 96))
 
     def test_another_uploader_changing_the_panel_is_noticed(self):
         self.frame.show(Picture())
@@ -591,7 +628,7 @@ class FirmwareTests(unittest.TestCase):
         self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, self.white)
 
     def test_install_refuses_a_slot_that_is_not_2_or_3(self):
-        for slot in (1, 4, 2.0, "3"):
+        for slot in (1, 4, 2.0, "3", True, False):
             with self.subTest(slot=slot), self.assertRaises(ValueError):
                 self.frame.install_firmware(self.STOCK, slot=slot)
         self.install.assert_not_called()
@@ -613,6 +650,56 @@ class FirmwareTests(unittest.TestCase):
         with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0), self.assertRaises(pixer.FrameBusy):
             busy.install_firmware(self.STOCK, slot=3)
         self.install.assert_not_called()
+
+
+class BoundaryHardeningTests(unittest.TestCase):
+    def test_changed_box_and_plan_reject_wrong_lengths_and_firmware(self):
+        valid = b"\xff" * (WIDTH * HEIGHT // 2)
+        with self.assertRaises(ValueError):
+            pixer.changed_box(b"\x00" * 10, b"\x01" * 10)
+        with self.assertRaises(ValueError):
+            pixer.plan(None, b"\x00" * 10, "partial")
+        with self.assertRaises(ValueError):
+            pixer.plan(None, valid, "typo")
+
+    def test_booleans_are_rejected_for_numeric_options_and_regions(self):
+        with self.assertRaises(ValueError):
+            pixer.Pixer("10.0.0.9", firmware="partial", full_after=True)
+        with self.assertRaises(ValueError):
+            pixer.Pixer("10.0.0.9", firmware="partial", full_every=True)
+        with self.assertRaises(ValueError):
+            pixer.Pixer("10.0.0.9", firmware="partial", min_battery=False)
+        frame = pixer.Pixer("10.0.0.9", firmware="partial")
+        with self.assertRaises(ValueError):
+            frame.send(object(), waveform="3", region=(True, 0, 16, 16))
+
+    def test_status_reads_under_the_frame_lock(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder)), \
+                unittest.mock.patch.object(pixer_upload, "read_status", return_value={"Battery": "92%"}) as read_status:
+            frame = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+            self.assertEqual(frame.status(), {"Battery": "92%"})
+            read_status.assert_called_once_with("10.0.0.9", 6000)
+            with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0), self.assertRaises(pixer.FrameBusy):
+                frame.status()
+
+    def test_shown_frame_rejects_oversized_zlib_payloads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shown = Path(folder) / "shown.png"
+            import struct, zlib
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 0, 0, 0, 0)
+            bomb = zlib.compress(b"\x00" * ((WIDTH + 1) * HEIGHT + 4096))
+            shown.write_bytes(
+                b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", ihdr)
+                + chunk(b"tEXt", b"frame\x0010.0.0.9:6000")
+                + chunk(b"IDAT", bomb)
+                + chunk(b"IEND", b"")
+            )
+            with unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", shown):
+                self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
 
 
 if __name__ == "__main__":

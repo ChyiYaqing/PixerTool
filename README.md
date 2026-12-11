@@ -89,7 +89,7 @@ The diagram's source is `misc/images/architecture.drawio`. Edit it in
 ## Requirements
 
 - Python 3.9 or newer (no packages to install)
-- `ffmpeg` and `ffprobe` on `PATH` — `brew install ffmpeg`
+- `ffmpeg` and `ffprobe` on `PATH` — `brew install ffmpeg` (`ffmpeg` 7.1 or newer with HEVC support for HEIC/HEIF photos)
 - A connection to the Pixer hotspot (for example, `Pixer 0939`) or a network that can reach the configured frame
 
 ## Usage
@@ -118,7 +118,7 @@ python3 pixer_upload.py photo.jpg
 
 The panel shows 16 grays, so every image is quantized to 16 gray levels. The
 default, `app`, reproduces the original app's grayscale and dither steps byte
-for byte: an error diffusion that keeps a single row of pending error. Three
+for byte: an error diffusion that keeps a single row of pending error. Four
 alternatives are available:
 
 | `--dither` | Character |
@@ -126,6 +126,7 @@ alternatives are available:
 | `app` | The original app's output. |
 | `floyd-steinberg` | Spreads error in two dimensions; smoothest gradients for photos. |
 | `atkinson` | Discards a quarter of the error; cleaner flats and more contrast, at the cost of shadow and highlight detail. |
+| `bayer` | Uses a fixed 4 × 4 pattern to preserve average tones and keep changes local for partial refresh. |
 | `none` | Rounds each pixel to the nearest gray; for line art and text. |
 
 ```bash
@@ -247,8 +248,10 @@ as the first one after starting or a change over half the panel, redraws with
 one flash (waveform 2), which clears the old picture's ghost. Give every
 sender the same address for the frame.
 Draw at 1872 x 1404 or 1404 x 1872; a file path also works. The default
-`dither="none"` keeps a change where it happened. Error diffusion spread a
-200 x 60 change down to the bottom of the panel.
+`dither="none"` and `dither="bayer"` both keep changes local. Use
+`Pixer(host, firmware="partial", dither="bayer")` for patterned midtones
+and gradients. Error diffusion can spread a 200 x 60 change down to the
+bottom of the panel.
 
 Flash-free updates leave a faint ghost that builds up, and the panel can lose
 its picture when the frame restarts or on some Wi-Fi drops, which the frame
@@ -271,13 +274,13 @@ kept its display controller powered (patch G), a clock's seconds digit
 
 The package also does what `pixer_upload.py` and `pixer_firmware.py` do:
 
-- `pixer.discover(network=None)`: the frames that answer on `network`, such as `"10.1.7.0/24"`, by default this computer's /24.
+- `pixer.discover(network=None, port=6000)`: the frames that answer on `network`, such as `"10.1.7.0/24"`, by default this computer's /24.
 - `pixer.setup_wifi(ssid, password)`: from the frame's hotspot, join it to a WPA2 network. It returns the frame's identifier.
 - `pixer.patch_firmware(stock)`: the stock MCU image, patched for flash-free and partial updates.
-- `frame.ping()` and `frame.battery()`: whether the frame answers, and its battery level in percent.
+- `frame.ping()`, `frame.battery()`, and `frame.status()`: whether the frame answers, its battery level in percent, and its battery and firmware versions.
 - `frame.show(path, fit="contain", orientation="portrait")`: the command line's `--fit` and `--orientation` for a file.
 - `frame.clear()`: the whole panel white, with the stock redraw.
-- `frame.send(image, waveform="3", region=None)`: the picture or a rectangle of it as given, with that waveform, without comparing it with the panel.
+- `frame.send(image, waveform="3", region=None, fit="cover", orientation="auto")`: the picture or a rectangle of it as given, with that waveform, without comparing it with the panel.
 - `frame.install_firmware(stock, slot=3, restore=False)`: from the stock `pixer.bin`, write the patched firmware, or with `restore=True` the stock one, to the MCU slot that the frame is not running. Any other image is refused. The frame restarts, and a 7.8" frame can drop off the LAN until a 15-second reset and `setup_wifi`.
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`: below 20%, `show`, `clear`, and `send` raise `LowBattery` and send nothing.
 
@@ -307,6 +310,7 @@ first picture without sending it.
 | `radar.py` | Live flights around a place (Narita by default) from adsb.fi's open ADS-B data, on a still coastline map; each update moves one plane, about 0.7 s a 10 KB rectangle on partial firmware |
 | `claude_sessions.py` | What the Claude Code sessions on this computer are doing: the other sessions above, and the followed session's prompts, tool calls and replies, a line each |
 | `agent_board.py` | Waiting-first board across Claude Code, Antigravity, and Codex sessions on this computer: puts the agent waiting for your reply (how long and what it asks) on top, with remaining sessions in a compact list below |
+| `celestial.py` | Offline engraved astronomical ephemeris and 3D lunar orrery (24 Chinese solar terms, real bright stars, solar altitude curve, and 7-day lunar cycle); pairs `firmware="partial"` with `--dither bayer` so minute updates send a small right-column rectangle without disturbing the shaded moon (`--eink-preview`, `--contact-sheet`) |
 
 On partial firmware each redraw sends an aligned rectangle around everything
 that changed, such as the digits and, at midnight, the date.
@@ -340,7 +344,8 @@ Press Ctrl-C to stop.
 
 Without `--host` it finds the frame with the same scan as `--discover`, and
 stops if it finds none or more than one. `--web-port` changes the page's port
-(default 8000). The page accepts JPEG and PNG photos up to 50 MB, picks
+(default 8000). The page accepts JPEG, PNG, and HEIC/HEIF photos up to 50 MB
+(HEIC/HEIF requires `ffmpeg` 7.1+ with HEVC support), picks
 portrait or landscape from the photo (honoring the phone's rotation flag),
 offers the `cover` and `contain` fits, and sends one photo at a time.
 `--min-battery PERCENT` reads the frame's battery before each photo and
@@ -600,10 +605,10 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | --- | --- | --- |
 | `--orientation {auto,landscape,portrait}` | `auto` | Chosen from the source image's aspect ratio when `auto`. |
 | `--fit {cover,contain}` | `cover` | `cover` crops to fill the panel; `contain` letterboxes on white. |
-| `--dither {app,floyd-steinberg,atkinson,none}` | `app` | How the image is reduced to 16 grays. See [Choose a dither](#choose-a-dither). |
+| `--dither {app,floyd-steinberg,atkinson,none,bayer}` | `app` | How the image is reduced to 16 grays. See [Choose a dither](#choose-a-dither). |
 | `--host` / `--port` | `192.168.1.1` / `6000` | Frame address and port. Defaults are for direct mode. |
 | `--waveform {0-9}` | off | Redraw with that display waveform and no white fill. Needs [patched firmware](#refresh-without-the-flash); stock firmware ignores it. |
-| `--region X,Y,W,H` | off | Send only this rectangle of the image, after `--fit`, grown to 16-pixel columns and at least five whole 1 KiB blocks. Needs [patched firmware](#refresh-without-the-flash) with partial loads; stock or waveform-only firmware loads the bytes from the start of a whole-panel image instead, until the next full upload. |
+| `--region X,Y,W,H` | off | Send only this rectangle of the image, after `--fit`, grown to 16-pixel columns and at least five whole 1 KiB blocks. Pair with `--waveform {0-9}` (without it, the default `"d"` fills the whole panel white first). Needs [patched firmware](#refresh-without-the-flash) with partial loads; stock or waveform-only firmware loads the bytes from the start of a whole-panel image instead, until the next full upload. |
 | `--output-bin PATH` | — | Write the packed payload to a file. |
 | `--dry-run` | off | Convert only; never open a socket. |
 | `--min-battery PERCENT` | off | Read the battery before uploading, and skip the upload below PERCENT. |

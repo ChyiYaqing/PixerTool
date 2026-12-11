@@ -84,7 +84,6 @@ PIXEL_PETS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-_FRAC_RE = re.compile(r"\.(\d+)")
 _MODEL_DATE_RE = re.compile(r"-(?:20\d{6}|20\d{2}-\d{2}-\d{2})$")
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.S)
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
@@ -314,15 +313,7 @@ def _clean_text(text: str) -> str:
 
 
 def _local(stamp: str) -> Optional[datetime]:
-    if not isinstance(stamp, str) or not stamp.strip():
-        return None
-    try:
-        norm = _FRAC_RE.sub(lambda m: "." + (m.group(1) + "000000")[:6], stamp.strip())
-        if norm.endswith("Z"):
-            norm = norm[:-1] + "+00:00"
-        return datetime.fromisoformat(norm).astimezone().replace(tzinfo=None)
-    except ValueError:
-        return None
+    return cs.parse_iso(stamp)
 
 
 def _extract_question(raw: object) -> str:
@@ -408,6 +399,7 @@ def _read_transcript(
         return
     with tracked.path.open("rb") as fh:
         if tracked.offset == 0 and size > TAIL:
+            initial_updated = tracked.updated
             tail_start = size - TAIL - 1
             for _ in range(25):
                 if fh.tell() >= tail_start:
@@ -424,6 +416,7 @@ def _read_transcript(
                     return
                 if tracked.title and tracked.project:
                     break
+            tracked.updated = initial_updated
             tracked.state = "thinking"
             tracked.needs_input = False
             tracked.tool = ""
@@ -762,7 +755,11 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
             had_pending = bool(tracked.ag_pending)
             popped_entry: Optional[TranscriptEntry] = None
             if had_pending:
-                _, popped_entry = tracked.ag_pending.pop(0)
+                non_ask = next(
+                    (i for i, (name, _) in enumerate(tracked.ag_pending) if name != "ask_question"),
+                    None,
+                )
+                _, popped_entry = tracked.ag_pending.pop(0 if non_ask is None else non_ask)
             if status == "ERROR":
                 target_idx: Optional[int] = None
                 if popped_entry is not None:
@@ -798,19 +795,23 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                     tracked.updated = at
 
 
-def poll_antigravity(
-    brain: Path,
+def _poll_transcripts(
+    root: Path,
+    pattern: str,
     known: dict[Path, _Transcript],
     now: datetime,
-    active: timedelta = DEFAULT_ACTIVE,
+    active: timedelta,
+    apply_entry: Callable[[_Transcript, dict], None],
+    agent: str,
+    key_prefix: str,
 ) -> list[AgentSession]:
-    """Read active top-level Antigravity transcripts, skipping subagents."""
-    if not brain.is_dir():
+    if not root.is_dir():
         known.clear()
         return []
-    sessions: list[AgentSession] = []
+    candidates: list[_Transcript] = []
+    child_counts: dict[str, int] = {}
     seen_paths: set[Path] = set()
-    for path in brain.glob("*/.system_generated/logs/transcript.jsonl"):
+    for path in root.glob(pattern):
         try:
             stat = path.stat()
             changed = datetime.fromtimestamp(stat.st_mtime)
@@ -820,36 +821,55 @@ def poll_antigravity(
             if path not in known or stat.st_size < known[path].offset:
                 known[path] = _Transcript(path, changed, 0)
             tracked = known[path]
-            _read_transcript(tracked, _apply_antigravity, stat.st_size)
+            _read_transcript(tracked, apply_entry, stat.st_size)
         except OSError:
+            continue
+        if tracked.parent_thread_id:
+            child_counts[tracked.parent_thread_id] = child_counts.get(tracked.parent_thread_id, 0) + 1
             continue
         if tracked.ignored or not tracked.seen_any or now - tracked.updated > active:
             continue
-        sessions.append(
-            AgentSession(
-                agent=AGENT_ANTIGRAVITY,
-                key=f"antigravity:{path}",
-                project=tracked.project,
-                title=tracked.title,
-                state=tracked.state,
-                needs_input=tracked.needs_input,
-                tool=tracked.tool if tracked.state == "running" or tracked.needs_input else "",
-                message=tracked.message,
-                updated=tracked.updated,
-                metrics=_build_metrics(
-                    tracked.model,
-                    tracked.context_tokens,
-                    tracked.context_window,
-                    tracked.prompt_total,
-                    tracked.cache_read_total,
-                ),
-                transcript=tuple(tracked.transcript),
-            )
+        candidates.append(tracked)
+    sessions = [
+        AgentSession(
+            agent=agent,
+            key=f"{key_prefix}:{tracked.path}",
+            project=tracked.project,
+            title=tracked.title,
+            state=tracked.state,
+            needs_input=tracked.needs_input,
+            tool=tracked.tool if tracked.state == "running" or tracked.needs_input else "",
+            message=tracked.message,
+            updated=tracked.updated,
+            metrics=_build_metrics(
+                tracked.model,
+                tracked.context_tokens,
+                tracked.context_window,
+                tracked.prompt_total,
+                tracked.cache_read_total,
+            ),
+            subagents=child_counts.get(tracked.thread_id, 0) if tracked.thread_id else 0,
+            transcript=tuple(tracked.transcript),
         )
+        for tracked in candidates
+    ]
     for stale in list(known):
         if stale not in seen_paths:
             del known[stale]
     return sessions
+
+
+def poll_antigravity(
+    brain: Path,
+    known: dict[Path, _Transcript],
+    now: datetime,
+    active: timedelta = DEFAULT_ACTIVE,
+) -> list[AgentSession]:
+    """Read active top-level Antigravity transcripts, skipping subagents."""
+    return _poll_transcripts(
+        brain, "*/.system_generated/logs/transcript.jsonl", known, now, active,
+        _apply_antigravity, AGENT_ANTIGRAVITY, "antigravity",
+    )
 
 
 def _codex_message_text(content: object) -> str:
@@ -1051,58 +1071,10 @@ def poll_codex(
     active: timedelta = DEFAULT_ACTIVE,
 ) -> list[AgentSession]:
     """Read active top-level Codex transcripts, skipping child threads."""
-    if not sessions_root.is_dir():
-        known.clear()
-        return []
-    candidates: list[_Transcript] = []
-    child_counts: dict[str, int] = {}
-    seen_paths: set[Path] = set()
-    for path in sessions_root.rglob("*.jsonl"):
-        try:
-            stat = path.stat()
-            changed = datetime.fromtimestamp(stat.st_mtime)
-            if now - changed > active:
-                continue
-            seen_paths.add(path)
-            if path not in known or stat.st_size < known[path].offset:
-                known[path] = _Transcript(path, changed, 0)
-            tracked = known[path]
-            _read_transcript(tracked, _apply_codex, stat.st_size)
-        except OSError:
-            continue
-        if tracked.parent_thread_id:
-            child_counts[tracked.parent_thread_id] = child_counts.get(tracked.parent_thread_id, 0) + 1
-            continue
-        if tracked.ignored or not tracked.seen_any or now - tracked.updated > active:
-            continue
-        candidates.append(tracked)
-    sessions = [
-        AgentSession(
-            agent=AGENT_CODEX,
-            key=f"codex:{tracked.path}",
-            project=tracked.project,
-            title=tracked.title,
-            state=tracked.state,
-            needs_input=tracked.needs_input,
-            tool=tracked.tool if tracked.state == "running" or tracked.needs_input else "",
-            message=tracked.message,
-            updated=tracked.updated,
-            metrics=_build_metrics(
-                tracked.model,
-                tracked.context_tokens,
-                tracked.context_window,
-                tracked.prompt_total,
-                tracked.cache_read_total,
-            ),
-            subagents=child_counts.get(tracked.thread_id, 0) if tracked.thread_id else 0,
-            transcript=tuple(tracked.transcript),
-        )
-        for tracked in candidates
-    ]
-    for stale in list(known):
-        if stale not in seen_paths:
-            del known[stale]
-    return sessions
+    return _poll_transcripts(
+        sessions_root, "**/*.jsonl", known, now, active,
+        _apply_codex, AGENT_CODEX, "codex",
+    )
 
 
 def format_tokens(count: int) -> str:
@@ -1626,6 +1598,8 @@ def main() -> None:
         help="show transcripts changed within this many minutes (default: 15)",
     )
     args = cli.parse_args()
+    if args.active_minutes < 1:
+        cli.error("--active-minutes must be at least 1")
     target = frame(args)
     monitor = Monitor(
         claude_projects=args.claude_projects,

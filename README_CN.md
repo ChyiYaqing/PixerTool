@@ -63,7 +63,7 @@ python3 pixer_upload.py photo.jpg
 ## 环境要求
 
 - Python 3.9 及以上版本（无需安装第三方包）
-- `PATH` 中可用的 `ffmpeg` 和 `ffprobe` —— macOS 可执行 `brew install ffmpeg`
+- `PATH` 中可用的 `ffmpeg` 和 `ffprobe` —— macOS 可执行 `brew install ffmpeg`（解码 HEIC/HEIF 照片需要带 HEVC 支持的 `ffmpeg` 7.1 及以上版本）
 - 已连接至 Pixer 自带热点（例如 `Pixer 0939`），或处于可访问已配网相框的局域网内
 
 ## 使用方式
@@ -88,13 +88,14 @@ python3 pixer_upload.py photo.jpg
 
 ### 选择抖动算法
 
-屏幕只支持 16 级灰度，因此每张图片都会被量化到 16 级灰度。默认值 `app` 逐字节复刻原版 App 的灰度转换与单行误差扩散抖动。此外还提供三种可选算法：
+屏幕只支持 16 级灰度，因此每张图片都会被量化到 16 级灰度。默认值 `app` 逐字节复刻原版 App 的灰度转换与单行误差扩散抖动。此外还提供四种可选算法：
 
 | `--dither` | 特点 |
 | --- | --- |
 | `app` | 与原版 App 输出完全一致。 |
 | `floyd-steinberg` | 二维误差扩散；适合照片，渐变最平滑。 |
 | `atkinson` | 舍弃四分之一误差；大面积色块更干净、对比度更高，代价是损失部分暗部与高光细节。 |
+| `bayer` | 使用固定的 4 × 4 图案保留平均灰度，适合需要保留渐变的局部刷新。 |
 | `none` | 直接四舍五入到最近的灰度级；适合线条画和纯文字。 |
 
 ```bash
@@ -169,7 +170,7 @@ update = frame.show(image)   # Update(kind="region", region=..., waveform="3", s
 frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 ```
 
-`show` 会把新画面和相框当前的画面比较。当前画面来自本机每次上传都会保存的 `~/.cache/pixer/shown.png`。比较后它会选择不发送、发送包住变化的一个矩形，或者发送整屏。其他电脑上的上传这边察觉不到，所以同一台相框的所有发送方要跑在同一台电脑上。`firmware` 必须写明相框运行的固件，因为不管是哪种固件，相框报告的版本号都一样：`"stock"` 整屏闪屏重画，`"waveform"` 发送整屏，`"partial"` 只发送那个矩形。在补丁固件上，局部变化不闪屏。换一张新画面时会闪一下（波形 2），用来清掉上一张图的残影；第一次运行，或者变化超过半屏，都算新画面。所有发送方要用同一个地址访问这台相框。画面尺寸要是 1872 x 1404 或 1404 x 1872，也可以直接传文件路径。默认的 `dither="none"` 让变化只留在发生的位置；用误差扩散的话，一块 200 x 60 的变化会一路扩散到屏幕底部。
+`show` 会把新画面和相框当前的画面比较。当前画面来自本机每次上传都会保存的 `~/.cache/pixer/shown.png`。比较后它会选择不发送、发送包住变化的一个矩形，或者发送整屏。其他电脑上的上传这边察觉不到，所以同一台相框的所有发送方要跑在同一台电脑上。`firmware` 必须写明相框运行的固件，因为不管是哪种固件，相框报告的版本号都一样：`"stock"` 整屏闪屏重画，`"waveform"` 发送整屏，`"partial"` 只发送那个矩形。在补丁固件上，局部变化不闪屏。换一张新画面时会闪一下（波形 2），用来清掉上一张图的残影；第一次运行，或者变化超过半屏，都算新画面。所有发送方要用同一个地址访问这台相框。画面尺寸要是 1872 x 1404 或 1404 x 1872，也可以直接传文件路径。默认的 `dither="none"` 和 `dither="bayer"` 都能把变化限制在发生的位置。用 `Pixer(host, firmware="partial", dither="bayer")` 可为中间灰度和渐变加上抖动图案。误差扩散可能让一块 200 × 60 的变化一路扩散到屏幕底部。
 
 不闪屏的更新会慢慢积累淡淡的残影；相框重启或某些情况下掉线后，屏上的画面也可能丢失，而相框没法报告这件事。所以距离上次闪屏超过 `full_after` 秒（默认 30 分钟），或者连续 `full_every` 次不闪屏更新之后（默认关闭），下一次本该不闪屏的更新会改为整屏闪一下重画：`Pixer("FRAME_IP", firmware="partial", full_after=600, full_every=50)`。传 `None` 可以关掉其中任何一项。画面没有变化时什么都不发，所以闲置的相框不会闪，不再变化的画面丢了也不会自动恢复。命令行和网页上传不记录闪屏时间，所以只要开着任一项，它们上传之后第一次本该不闪屏的更新会闪一下。
 
@@ -177,13 +178,13 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 
 这个包也能做 `pixer_upload.py` 和 `pixer_firmware.py` 能做的事：
 
-- `pixer.discover(network=None)`：找出 `network`（比如 `"10.1.7.0/24"`）上应答的相框，默认扫描本机所在的 /24。
+- `pixer.discover(network=None, port=6000)`：找出 `network`（比如 `"10.1.7.0/24"`）上应答的相框，默认扫描本机所在的 /24。
 - `pixer.setup_wifi(ssid, password)`：连着相框热点时，让相框加入一个 WPA2 网络，返回相框的设备标识。
 - `pixer.patch_firmware(stock)`：给原厂 MCU 固件打补丁，支持不闪屏和局部刷新。
-- `frame.ping()` 和 `frame.battery()`：相框是否应答，以及电量百分比。
+- `frame.ping()`、`frame.battery()` 和 `frame.status()`：相框是否应答、电量百分比，以及电量与各固件版本。
 - `frame.show(path, fit="contain", orientation="portrait")`：对文件使用命令行的 `--fit` 和 `--orientation`。
 - `frame.clear()`：用原厂重画把整屏刷白。
-- `frame.send(image, waveform="3", region=None)`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
+- `frame.send(image, waveform="3", region=None, fit="cover", orientation="auto")`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
 - `frame.install_firmware(stock, slot=3, restore=False)`：用原厂 `pixer.bin` 生成补丁固件（`restore=True` 时直接用原厂固件），写入相框当前没在运行的 MCU 槽位，然后相框重启。其他镜像一律拒绝。7.8 寸相框重启后可能掉出局域网，要长按 15 秒重置并重新 `setup_wifi`。
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`：电量低于 20% 时，`show`、`clear` 和 `send` 抛出 `LowBattery`，什么都不发送。
 
@@ -204,6 +205,7 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 | `radar.py` | 某地上空的实时航班（默认东京成田），数据来自 adsb.fi 的公开 ADS-B 数据，画在静止的海岸线地图上；局部刷新固件下每次只移动一架飞机，约 0.7 秒、10 KB 一小块 |
 | `claude_sessions.py` | 本机 Claude Code 会话正在做什么：上方列出其他会话，下方逐行显示正在跟随的会话的提问、工具调用和回复 |
 | `agent_board.py` | 跨 Claude Code、Antigravity 与 Codex 的等待优先看板：顶部突出显示正在等你回复的 Agent（等了多久、问了什么），下方紧凑列出其余会话 |
+| `celestial.py` | 离线铜版风格观星历与 3D 物理月相仪（二十四节气星盘、实时亮星星空、太阳高度曲线与七日月相）；默认搭配 `firmware="partial"` 与 `--dither bayer`，每分钟仅局部刷新右侧小矩形而不扰动左侧月球（支持 `--eink-preview` 与 `--contact-sheet`） |
 
 在 partial 固件上，每次重画只发送一个包住全部变化的对齐矩形，比如变化的数字，跨午夜时还包括日期。
 
@@ -231,7 +233,7 @@ On a phone on the same network, open http://10.1.7.49:8000
 Press Ctrl-C to stop.
 ```
 
-不传 `--host` 时，它会用与 `--discover` 相同的扫描方式自动查找相框；若找不到或找到多台则会退出。`--web-port` 可修改网页端口（默认 8000）。网页支持最大 50 MB 的 JPEG 和 PNG 照片，会根据照片比例自动选择横屏或竖屏（遵守手机照片的 EXIF 旋转标记），支持 `cover` 和 `contain` 两种适配模式，且一次仅发送一张照片。`--min-battery PERCENT` 会在每次传图前检查电量，低于阈值则拒绝上传，行为与命令行一致。
+不传 `--host` 时，它会用与 `--discover` 相同的扫描方式自动查找相框；若找不到或找到多台则会退出。`--web-port` 可修改网页端口（默认 8000）。网页支持最大 50 MB 的 JPEG、PNG 和 HEIC/HEIF 照片（HEIC/HEIF 需 `ffmpeg` 7.1+ 及 HEVC 支持），会根据照片比例自动选择横屏或竖屏（遵守手机照片的 EXIF 旋转标记），支持 `cover` 和 `contain` 两种适配模式，且一次仅发送一张照片。`--min-battery PERCENT` 会在每次传图前检查电量，低于阈值则拒绝上传，行为与命令行一致。
 
 只要是同一用户、使用相同的 `--host` 和 `--port`，网页端与 `pixer_upload.py` 会共用 `/tmp` 下的锁文件，不会并发冲突：有上传正在进行时，网页会提示手机稍后再试，而 `pixer_upload.py` 最多等待 5 分钟。
 
@@ -366,10 +368,10 @@ python3 pixer_upload.py photo.jpg --host FRAME_IP --min-battery 15
 | --- | --- | --- |
 | `--orientation {auto,landscape,portrait}` | `auto` | 为 `auto` 时按原图宽高比自动选择横屏或竖屏。 |
 | `--fit {cover,contain}` | `cover` | `cover` 裁剪铺满屏幕；`contain` 留白完整显示原图。 |
-| `--dither {app,floyd-steinberg,atkinson,none}` | `app` | 16 级灰度抖动算法，详见[选择抖动算法](#选择抖动算法)。 |
+| `--dither {app,floyd-steinberg,atkinson,none,bayer}` | `app` | 16 级灰度抖动算法，详见[选择抖动算法](#选择抖动算法)。 |
 | `--host` / `--port` | `192.168.1.1` / `6000` | 相框地址与端口，默认适用于热点直连模式。 |
 | `--waveform {0-9}` | 关闭 | 用该编号的显示波形重画，且不先填白。需要[打过补丁的固件](#不闪屏刷新)，原厂固件会忽略。 |
-| `--region X,Y,W,H` | 关闭 | 只发送图片里的这个矩形（坐标按 `--fit` 处理后的画面计算），会扩大到 16 像素对齐的列，并且至少 5 个完整的 1 KiB 数据块。需要支持局部载入的[补丁固件](#不闪屏刷新)；原厂固件或只打了波形补丁的固件会把这些字节从整屏图片的起点开始载入，直到下次整屏上传。 |
+| `--region X,Y,W,H` | 关闭 | 只发送图片里的这个矩形（坐标按 `--fit` 处理后的画面计算），会扩大到 16 像素对齐的列，并且至少 5 个完整的 1 KiB 数据块。需要配合 `--waveform {0-9}` 使用（否则默认 `"d"` 会先将整屏填白）。需要支持局部载入的[补丁固件](#不闪屏刷新)；原厂固件或只打了波形补丁的固件会把这些字节从整屏图片的起点开始载入，直到下次整屏上传。 |
 | `--output-bin PATH` | — | 将打包后的 `imagebin` 数据保存到文件。 |
 | `--dry-run` | 关闭 | 仅转换图片，不连接相框。 |
 | `--min-battery PERCENT` | 关闭 | 上传前读取电量，低于 `PERCENT` 则跳过上传。 |

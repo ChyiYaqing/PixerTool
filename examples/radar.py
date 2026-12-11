@@ -16,7 +16,9 @@ import collections
 import http.client
 import json
 import math
+import os
 import sys
+import tempfile
 import time
 import urllib.request
 from datetime import datetime
@@ -30,6 +32,7 @@ from pixer.draw import SIZE, canvas, clip, font
 
 FEED = "https://opendata.adsb.fi/api/v2/lat/{lat}/lon/{lon}/dist/{radius}"
 COAST = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson"
+COAST_MAX_BYTES = 32 * 1024 * 1024
 COAST_PATH = Path.home() / ".cache" / "pixer" / "ne_10m_coastline.geojson"
 NARITA = (35.77, 140.39)
 AIRPORTS = {  # public reference points of a few airports
@@ -115,10 +118,20 @@ def coastline(path: Path, where: Map) -> list[list[tuple[float, float]]]:
     if not path.is_file():
         print(f"Downloading the coastline to {path} ...", flush=True)
         path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(".part")
-        with urllib.request.urlopen(urllib.request.Request(COAST, headers={"User-Agent": "PixerTool"}), timeout=300) as answer:
-            part.write_bytes(answer.read())
-        part.replace(path)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".part")
+        part = Path(tmp)
+        try:
+            with os.fdopen(fd, "wb") as sink, urllib.request.urlopen(
+                urllib.request.Request(COAST, headers={"User-Agent": "PixerTool"}), timeout=300
+            ) as answer:
+                data = answer.read(COAST_MAX_BYTES + 1)
+                if len(data) > COAST_MAX_BYTES:
+                    raise ValueError(f"coastline file exceeds {COAST_MAX_BYTES} bytes")
+                sink.write(data)
+            part.replace(path)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
     lines = []
     for feature in json.loads(path.read_text(encoding="utf-8"))["features"]:
         shape = feature["geometry"]
@@ -241,7 +254,7 @@ def main() -> None:
         cli.error("--center must be between 80 S and 80 N, and --radius from 5 to 250 nm")
     where = Map(lat, lon, args.radius)
     base = basemap(args, where, coastline(args.coastline, where))
-    latest = planes(json.loads(args.data.read_text()), where) if args.data else fetch(where, {})
+    latest = planes(json.loads(args.data.read_text(encoding="utf-8")), where) if args.data else fetch(where, {})
     target = frame(args)
     shown = dict(latest)
     trails = collections.defaultdict(lambda: collections.deque(maxlen=TRAIL))

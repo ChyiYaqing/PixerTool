@@ -450,12 +450,23 @@ class MainCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no items found", stderr.getvalue())
 
+    def _freeze_now(self):
+        class FixedDateTime(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return NOW if tz is None else NOW.astimezone(tz)
+
+        patcher = mock.patch.object(mb.dt, "datetime", FixedDateTime)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_default_runs_without_llm_and_renders_png(self):
+        self._freeze_now()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             hn_dir = root / "hn"
             hn_dir.mkdir()
-            today = dt.date.today().isoformat()
+            today = NOW.astimezone().date().isoformat()
             (hn_dir / "cards.json").write_text(
                 json.dumps({"day": today, "stories": [{"title": "S1", "summary": {"title": "测试", "what": "内容", "views": []}}]}),
                 encoding="utf-8",
@@ -494,12 +505,13 @@ class MainCliTests(unittest.TestCase):
         self.assertIn("1 条未读消息", prompt)
 
     def test_llm_and_ollama_flags_forward_server_and_model(self):
+        self._freeze_now()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             cards = root / "cards.json"
             out = root / "brief.png"
             cards.write_text(
-                json.dumps({"day": dt.date.today().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
+                json.dumps({"day": NOW.astimezone().date().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
                 encoding="utf-8",
             )
             reply = {"lead": "今天看 a/b。", "picks": [{"index": 1, "title": "a/b", "takeaway": "值得看"}]}
@@ -515,11 +527,12 @@ class MainCliTests(unittest.TestCase):
             self.assertEqual(chat_mock.call_args.args[:2], ("http://mini:11434", "gemma4:12b"))
 
     def test_render_error_exits_1(self):
+        self._freeze_now()
         with tempfile.TemporaryDirectory() as folder:
             cards = Path(folder) / "cards.json"
             out = Path(folder) / "brief.png"
             cards.write_text(
-                json.dumps({"day": dt.date.today().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
+                json.dumps({"day": NOW.astimezone().date().isoformat(), "repos": [{"name": "a/b", "description": "desc", "today": "10"}]}),
                 encoding="utf-8",
             )
             stderr = io.StringIO()
@@ -529,6 +542,30 @@ class MainCliTests(unittest.TestCase):
             self.assertEqual(list(Path(folder).glob("brief.png*")), [])
         self.assertEqual(code, 1)
         self.assertIn("Chrome missing", stderr.getvalue())
+
+    def test_ics_quoted_colons_and_corrupt_optional_json_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ics = root / "cal.ics"
+            ics.write_text(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\n"
+                'DTSTART;TZID="Asia/Shanghai":20261208T093000\n'
+                'SUMMARY;ALTREP="https://example.com/a":设计评审\n'
+                "END:VEVENT\nEND:VCALENDAR\n",
+                encoding="utf-8",
+            )
+            events = mb.load_ics(ics, dt.date(2026, 12, 8), tz=dt.timezone(dt.timedelta(hours=8)))
+            self.assertEqual(len(events), 1)
+            self.assertEqual((events[0].time, events[0].title), ("09:30", "设计评审"))
+
+            bad_inbox = root / "state.json"
+            bad_inbox.write_text("{corrupt", encoding="utf-8")
+            bad_cards = root / "cards.json"
+            bad_cards.write_text("{corrupt", encoding="utf-8")
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(mb.load_inbox(bad_inbox), ())
+                self.assertEqual(mb.load_hn(bad_cards, dt.date(2026, 12, 8)), ())
+                self.assertEqual(mb.load_trending(bad_cards, dt.date(2026, 12, 8)), ())
 
 
 if __name__ == "__main__":

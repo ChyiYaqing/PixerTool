@@ -7,11 +7,20 @@ name = "pixertool"
 version = "0.1.0"
 description = "Send pictures to a G+ Pixer e-paper frame, and only what changed"
 readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.9"
 
 [project.optional-dependencies]
 draw = ["Pillow>=10.1"]  # pixer.draw
 
+[project.scripts]
+pixer-upload = "pixer_upload:main"
+pixer-firmware = "pixer_firmware:main"
+pixer-web = "pixer_web:main"
+
 [tool.setuptools]
-py-modules = ["pixer_upload", "pixer_firmware"]
+py-modules = ["pixer_upload", "pixer_firmware", "pixer_web"]
 packages = ["pixer"]
+
+[tool.setuptools.package-data]
+pixer = ["py.typed"]

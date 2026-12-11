@@ -54,6 +54,7 @@ class FakeIMAP:
 
     def select(self, mailbox, readonly=False):
         self.calls.append(("select", mailbox, readonly))
+        return "OK", [b"1"]
 
     def uid(self, command, *args):
         self.calls.append((command,) + args)
@@ -421,6 +422,44 @@ class PollTests(unittest.TestCase):
     def pending(self):
         return [i["key"] for i in ib.read_state(self.cards)["pending"]]
 
+    def test_bad_field_types_allow_poll_take_and_done(self):
+        path = self.cards / "state.json"
+        path.write_text('{"seen": null, "pending": null, "taken": []}', encoding="utf-8")
+        self.assertIsNone(ib.take(self.cards))
+        ib.done(self.cards, self.cards / "shown-0123456789ab.png")
+        self.run_poll({111: mail()}, [])
+        card = ib.take(self.cards)
+        self.assertEqual(card.read_bytes(), b"png")
+        ib.done(self.cards, card)
+        self.assertEqual(self.pending(), [])
+
+    def test_mixed_state_keeps_valid_entries_and_redraws_a_stale_card(self):
+        self.run_poll({111: mail()}, [])
+        path = self.cards / "state.json"
+        state = json.loads(path.read_bytes())
+        state["seen"].extend([{}, None])
+        state["pending"].extend([None, {"key": "broken"}])
+        state["taken"] = {"shown-0123456789ab.png": None}
+        path.write_text(json.dumps(state), encoding="utf-8")
+        ib.done(self.cards, self.cards / "shown-0123456789ab.png")
+        self.assertIsNone(ib.take(self.cards))
+        self.run_poll({111: mail()}, [])
+        self.assertEqual(self.pending(), ["gmail:111"])
+        self.assertEqual(ib.read_state(self.cards)["seen"], ["gmail:111"])
+        self.assertEqual(len(self.rendered), 2)
+        self.assertIsNotNone(ib.take(self.cards))
+
+    def test_corrupt_json_cannot_change_state_or_card(self):
+        path, card = self.cards / "state.json", self.cards / "pending.png"
+        path.write_bytes(b'{"pending":')
+        card.write_bytes(b"previous card")
+        for command, args in ((self.run_poll, ({}, [])), (ib.take, (self.cards,)),
+                              (ib.done, (self.cards, card))):
+            with self.subTest(command=command.__name__), self.assertRaises(ValueError):
+                command(*args)
+        self.assertEqual(path.read_bytes(), b'{"pending":')
+        self.assertEqual(card.read_bytes(), b"previous card")
+
     def test_new_items_make_a_card_and_are_not_repeated(self):
         new, fake = self.run_poll({111: mail()}, [notification(7)])
         self.assertEqual([i["key"] for i in new], ["gmail:111", "github:7:2026-11-27T05:50:00Z"])
@@ -597,7 +636,11 @@ class TakeAndMainTests(unittest.TestCase):
             cards = Path(folder)
             self.assertEqual(ib.main(["take", folder]), 1)  # nothing pending: quiet
             (cards / "pending.png").write_bytes(b"png")
-            (cards / "state.json").write_text(json.dumps({"seen": ["a"], "pending": [{"key": "a", "when": "2026-11-27T05:00:00+00:00"}], "drawn": True}))
+            (cards / "state.json").write_text(json.dumps({
+                "seen": ["a"], "drawn": True,
+                "pending": [{"key": "a", "when": "2026-11-27T05:00:00+00:00",
+                             "source": "Gmail", "who": "Alice", "summary": "Lunch?"}],
+            }), encoding="utf-8")
             self.assertEqual(ib.main(["take", folder]), 0)
             card = "".join(c.args[0] for c in out.write.call_args_list).strip()
             self.assertEqual(Path(card).read_bytes(), b"png")
@@ -642,6 +685,64 @@ class TakeAndMainTests(unittest.TestCase):
             self.assertEqual(poll.call_args.args[2:4], ("http://mini:8080", "qwen4-35b-a3b"))
             self.assertEqual(ib.main(["poll", folder, "--ollama", "http://mini:11434"]), 0)
             self.assertEqual(poll.call_args.args[2:4], ("http://mini:11434", "gemma4:12b"))
+
+    def test_ago_handles_z_suffix_and_fractional_seconds_on_py39(self):
+        self.assertEqual(ib.ago("2026-11-27T05:55:00.1234567Z", NOW), "4 分钟前")
+
+    def test_card_page_footer_reflects_disabled_llm(self):
+        item = {"key": "k", "source": "Gmail", "who": "Alice", "summary": "Hi", "when": "2026-11-27T05:55:00+00:00"}
+        page_no_llm = ib.card_page([item], NOW, "qwen4-35b-a3b", llm_enabled=False)
+        self.assertNotIn("qwen4-35b-a3b", page_no_llm)
+        self.assertIn("敏感内容已隐藏", page_no_llm)
+
+    def test_proxy_rejects_oversized_headers_and_closes_socket(self):
+        sock = mock.MagicMock()
+        sock.recv.return_value = b"X" * 1024
+        client = ib.GmailIMAP.__new__(ib.GmailIMAP)
+        client.host, client.port = "imap.gmail.com", 993
+        with mock.patch.object(ib.urllib.request, "getproxies_environment", return_value={"https": "http://proxy:8080"}), \
+                mock.patch.object(ib.urllib.request, "proxy_bypass_environment", return_value=False), \
+                mock.patch.object(ib.socket, "create_connection", return_value=sock):
+            with self.assertRaisesRegex(OSError, "exceeded"):
+                client._create_socket(5)
+        sock.close.assert_called_once()
+
+    def test_proxy_sends_basic_auth_and_never_leaks_credentials_on_invalid_url(self):
+        sock = mock.MagicMock()
+        sock.recv.return_value = b"HTTP/1.1 200 Connection established\r\n\r\n"
+        client = ib.GmailIMAP.__new__(ib.GmailIMAP)
+        client.host, client.port = "imap.gmail.com", 993
+        client.ssl_context = mock.MagicMock()
+        with mock.patch.object(ib.urllib.request, "getproxies_environment", return_value={"https": "http://alice:s3cr3t@proxy:8080"}), \
+                mock.patch.object(ib.urllib.request, "proxy_bypass_environment", return_value=False), \
+                mock.patch.object(ib.socket, "create_connection", return_value=sock):
+            client._create_socket(5)
+        sent = sock.sendall.call_args.args[0]
+        self.assertIn(b"Proxy-Authorization: Basic YWxpY2U6czNjcjN0\r\n", sent)
+
+        with mock.patch.object(ib.urllib.request, "getproxies_environment", return_value={"https": "http://alice:s3cr3t@:8080"}), \
+                mock.patch.object(ib.urllib.request, "proxy_bypass_environment", return_value=False):
+            with self.assertRaises(OSError) as caught:
+                client._create_socket(5)
+        self.assertNotIn("s3cr3t", str(caught.exception))
+
+    def test_single_corrupt_mail_is_skipped_and_short_secret_file_fails_cleanly(self):
+        fake = FakeIMAP({1: mail(subject="Bad"), 2: mail(subject="Good")})
+        real_parse = ib.parse_mail
+
+        def flaky_parse(uid, raw, when):
+            if uid == "1":
+                raise ib.email.errors.MessageError("broken mime")
+            return real_parse(uid, raw, when)
+
+        with mock.patch.object(ib, "GmailIMAP", fake), \
+                mock.patch.object(ib, "parse_mail", side_effect=flaky_parse), \
+                mock.patch("sys.stderr"):
+            found, keys = ib.gmail_messages("me@gmail.com", "secret", set())
+        self.assertEqual([m["key"] for m in found], ["gmail:2"])
+        self.assertEqual(keys, {"gmail:1", "gmail:2"})
+        with self.assertRaisesRegex(ValueError, "two non-empty lines"):
+            ib._pair(["only-one-line"], "gmail")
 
 
 if __name__ == "__main__":
