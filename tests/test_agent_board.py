@@ -3,7 +3,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -226,10 +225,10 @@ class ClaudeAdapterTests(unittest.TestCase):
         write_jsonl(sub_dir / "agent-b.jsonl", {"type": "user", "timestamp": iso(2)})
         stale_sub = sub_dir / "agent-old.jsonl"
         write_jsonl(stale_sub, {"type": "user", "timestamp": iso(0)})
-        old_ts = time.time() - 30 * 60
+        old_ts = _NOW.timestamp() - 30 * 60
         os.utime(stale_sub, (old_ts, old_ts))
 
-        sessions = ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=15))
+        sessions = ab.poll_claude(self.projects, self.known, _NOW, active=timedelta(minutes=15))
         self.assertEqual(len(sessions), 1)
         s = sessions[0]
         self.assertEqual(s.metrics.model, "claude-opus-5-5-20251101")
@@ -287,7 +286,7 @@ class ClaudeAdapterTests(unittest.TestCase):
                 "cwd": CWD,
             },
         )
-        dedup = {Path(x.key.split(":", 1)[1]).stem: x for x in ab.poll_claude(self.projects, self.known, datetime.now())}["dedup"]
+        dedup = {Path(x.key.split(":", 1)[1]).stem: x for x in ab.poll_claude(self.projects, self.known, _NOW)}["dedup"]
         self.assertEqual(dedup.metrics.model, "claude-opus-5-5")
         self.assertAlmostEqual(dedup.metrics.cache_hit_rate or 0.0, 0.5, places=4)
 
@@ -313,7 +312,7 @@ class ClaudeAdapterTests(unittest.TestCase):
         )
         s = {
             Path(x.key.split(":", 1)[1]).stem: x
-            for x in ab.poll_claude(self.projects, self.known, datetime.now(), active=timedelta(minutes=15))
+            for x in ab.poll_claude(self.projects, self.known, _NOW, active=timedelta(minutes=15))
         }["telemetry"]
         self.assertEqual(s.metrics.context_tokens, 20000)
         self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 27500 / 30000, places=4)
@@ -335,7 +334,7 @@ class ClaudeAdapterTests(unittest.TestCase):
             claude_reply("定位到 **排序** 问题，已修复。", minute=3),
             claude_turn_end(minute=4),
         )
-        sessions = ab.poll_claude(self.projects, self.known, datetime.now())
+        sessions = ab.poll_claude(self.projects, self.known, _NOW)
         self.assertEqual(len(sessions), 1)
         tr = sessions[0].transcript
         self.assertEqual(
@@ -357,7 +356,7 @@ class ClaudeAdapterTests(unittest.TestCase):
             entries.append(claude_tool_result(f"c{i}", minute=1))
         entries.append(claude_reply("全部完成", minute=2))
         write_jsonl(capped_path, *entries)
-        capped = {Path(s.key.split(":", 1)[1]).stem: s for s in ab.poll_claude(self.projects, self.known, datetime.now())}["capped"]
+        capped = {Path(s.key.split(":", 1)[1]).stem: s for s in ab.poll_claude(self.projects, self.known, _NOW)}["capped"]
         self.assertEqual(len(capped.transcript), ab.MAX_TRANSCRIPT)
         self.assertEqual(capped.transcript[-1], ab.TranscriptEntry(role="assistant", text="全部完成"))
         self.assertEqual(
@@ -602,7 +601,7 @@ class AntigravityAdapterTests(unittest.TestCase):
                 "created_at": iso(2),
             },
         )
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(s.metrics.model, "gemini-4-neon-high")
         self.assertEqual(s.metrics.context_tokens, 20000)
         self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 27000 / 30000, places=4)
@@ -615,7 +614,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 1000, "cache_read_tokens": 2000, "created_at": iso(1)},
             {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "input_tokens": 1000, "cache_read_tokens": 4000, "content": "ok", "created_at": iso(2)},
         )
-        rev_s = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, self.known, datetime.now())}["conv-rev"]
+        rev_s = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, self.known, _NOW)}["conv-rev"]
         self.assertEqual(rev_s.metrics.context_tokens, 5000)
         self.assertAlmostEqual(rev_s.metrics.cache_hit_rate or 0.0, 0.8, places=4)
 
@@ -647,7 +646,7 @@ class AntigravityAdapterTests(unittest.TestCase):
         original_tail = ab.TAIL
         ab.TAIL = 300
         self.addCleanup(setattr, ab, "TAIL", original_tail)
-        sessions = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, {}, datetime.now())}
+        sessions = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, {}, _NOW)}
         b = sessions["conv-metrics-big"]
         self.assertEqual(b.metrics.model, "gemini-4-neon-high")
         self.assertEqual(b.metrics.context_tokens, 10000)
@@ -679,7 +678,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "初版回复", "created_at": iso(2)},
             {"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "修订后回复", "created_at": iso(2, 10)},
         )
-        s = ab.poll_antigravity(self.brain, self.known, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual(
             s.transcript,
             (
@@ -696,7 +695,7 @@ class AntigravityAdapterTests(unittest.TestCase):
             unclosed,
             {"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": "ctx\n<USER_REQUEST>帮我看下日志", "created_at": iso(0)},
         )
-        u = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, {}, datetime.now())}["conv-unclosed"]
+        u = {Path(x.key.split(":", 1)[1]).parents[2].name: x for x in ab.poll_antigravity(self.brain, {}, _NOW)}["conv-unclosed"]
         self.assertEqual(u.title, "帮我看下日志")
         self.assertEqual(u.transcript[0], ab.TranscriptEntry(role="user", text="帮我看下日志"))
 
@@ -716,7 +715,7 @@ class AntigravityAdapterTests(unittest.TestCase):
                 "created_at": iso(1),
             },
         )
-        s = ab.poll_antigravity(self.brain, {}, datetime.now())[0]
+        s = ab.poll_antigravity(self.brain, {}, _NOW)[0]
         self.assertEqual(s.project, "PixerTool")
         self.assertEqual(
             s.transcript,
@@ -1007,7 +1006,7 @@ class CodexAdapterTests(unittest.TestCase):
             stale_child,
             {"timestamp": iso(0), "type": "session_meta", "payload": {"id": "c-old", "parent_thread_id": "parent-42", "cwd": CWD}},
         )
-        old_ts = time.time() - 30 * 60
+        old_ts = _NOW.timestamp() - 30 * 60
         os.utime(stale_child, (old_ts, old_ts))
 
         write_jsonl(
@@ -1032,7 +1031,7 @@ class CodexAdapterTests(unittest.TestCase):
 
         # Two consecutive polls verify incremental known cache keeps child counts
         for _ in range(2):
-            sessions = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))
+            sessions = ab.poll_codex(self.root, self.known, _NOW, active=timedelta(minutes=15))
             self.assertEqual(len(sessions), 1)
             s = sessions[0]
             self.assertEqual(s.metrics.model, "gpt-6.2-sol")
@@ -1067,7 +1066,7 @@ class CodexAdapterTests(unittest.TestCase):
                 },
             },
         )
-        sessions = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))
+        sessions = ab.poll_codex(self.root, self.known, _NOW, active=timedelta(minutes=15))
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0].subagents, 3)
         self.assertIsNone(sessions[0].metrics.context_tokens)
@@ -1085,7 +1084,7 @@ class CodexAdapterTests(unittest.TestCase):
                 },
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))[0]
+        s = ab.poll_codex(self.root, self.known, _NOW, active=timedelta(minutes=15))[0]
         self.assertEqual(s.metrics.context_tokens, 118000)
 
         write_jsonl(
@@ -1102,7 +1101,7 @@ class CodexAdapterTests(unittest.TestCase):
                 },
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now(), active=timedelta(minutes=15))[0]
+        s = ab.poll_codex(self.root, self.known, _NOW, active=timedelta(minutes=15))[0]
         self.assertEqual(s.metrics.context_tokens, 132000)
         self.assertAlmostEqual(s.metrics.cache_hit_rate or 0.0, 0.9, places=4)
 
@@ -1142,7 +1141,7 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "task_complete", "last_agent_message": "测试全部通过"},
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        s = ab.poll_codex(self.root, self.known, _NOW)[0]
         self.assertEqual(
             s.transcript,
             (
@@ -1161,7 +1160,7 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "task_complete", "last_agent_message": "补充汇总完成"},
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        s = ab.poll_codex(self.root, self.known, _NOW)[0]
         self.assertEqual(s.transcript[-1], ab.TranscriptEntry(role="assistant", text="补充汇总完成"))
 
         # Assistant message without task_complete still advances updated timestamp
@@ -1173,7 +1172,7 @@ class CodexAdapterTests(unittest.TestCase):
                 "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "最新进度同步"}]},
             },
         )
-        s = ab.poll_codex(self.root, self.known, datetime.now())[0]
+        s = ab.poll_codex(self.root, self.known, _NOW)[0]
         self.assertEqual(s.updated, ab._local(iso(4)))
         self.assertEqual(s.message, "最新进度同步")
         self.assertEqual(s.transcript[-1], ab.TranscriptEntry(role="assistant", text="最新进度同步"))
