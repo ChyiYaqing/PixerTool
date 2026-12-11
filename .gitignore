@@ -20,3 +20,4 @@ misc/english/*.json
 !misc/english/work-*.json
 build/
 *.egg-info/
+sim_output/
