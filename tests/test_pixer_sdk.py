@@ -321,6 +321,39 @@ class ShowTests(unittest.TestCase):
         self.assertEqual(never.show(Picture().box(1500, 100, 1600, 160)).kind, "region")
         self.assertEqual(never.show(Picture().box(1500, 100, 1650, 160)).kind, "region")
 
+    def test_show_flash_false_never_flashes_and_keeps_shown_picture(self):
+        first = self.frame.show(Picture(), flash=False)
+        self.assertEqual((first.kind, first.region, first.waveform), ("full", None, pixer.FAST))
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, frame(Picture()))
+
+        small = Picture().box(1500, 100, 1600, 160)
+        second = self.frame.show(small, flash=False)
+        self.assertEqual((second.kind, second.waveform), ("region", pixer.FAST))
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, frame(small))
+
+        # Change spanning >50% of the screen stays on FAST and skips full_after expiry
+        wide = Picture().box(100, 40, 1800, 100).box(100, 1000, 1800, 1100)
+        with unittest.mock.patch.object(pixer.time, "time", return_value=pixer.time.time() + 7200):
+            third = self.frame.show(wide, flash=False)
+        self.assertEqual((third.kind, third.waveform), ("region", pixer.FAST))
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, frame(wide))
+
+        # External upload between ticks is detected under frame_lock and recovered without flashing
+        external = Picture(0)
+        pixer_upload.remember_shown(frame(external), WIDTH, HEIGHT, "10.0.0.9:6000")
+        recovered = self.frame.show(wide, flash=False)
+        self.assertEqual((recovered.kind, recovered.region, recovered.waveform), ("full", None, pixer.FAST))
+        self.assertEqual(pixer.shown_frame("10.0.0.9:6000").picture, frame(wide))
+
+        with self.assertRaises(ValueError):
+            self.frame.show(Picture(), clean=True, flash=False)
+        with self.assertRaises(ValueError):
+            pixer.Pixer("10.0.0.9", firmware="stock").show(Picture(), flash=False)
+        with self.assertRaises(ValueError):
+            pixer.plan(None, self.blank, "partial", clean=True, flash=False)
+        with self.assertRaises(ValueError):
+            pixer.plan(None, self.blank, "stock", flash=False)
+
     def test_bad_counts_in_the_copy_keep_the_picture_but_count_as_unknown(self):
         for full_at, fast in (("nan", "1"), ("inf", "1"), ("1000", "-1"), ("soon", "1")):
             with self.subTest(full_at=full_at, fast=fast):
