@@ -4,158 +4,207 @@
   const STORAGE_LANG_KEY = "pixer_hub_lang";
   const SAFE_APP_ID_RE = /^[a-z0-9][a-z0-9-]{1,38}$/;
   const SAFE_SHA256_RE = /^[0-9a-f]{64}$/;
+  const CMD_TABS = ["preview", "install", "sim"];
 
   const I18N = {
     en: {
-      pageTitle: 'Pixer Hub — 7.8" E-Paper Community Gallery',
+      pageTitle: 'Pixer Hub | 7.8" E-Paper Community Gallery',
       skipToContent: "Skip to gallery",
-      brandSubtitle: "E-Paper Screen Registry",
-      submitApp: "Submit App",
+      ariaPrimaryNav: "Primary",
+      ariaLanguage: "Language",
+      ariaStepScreens: "Step through screens",
+      ariaStageScreens: "Available community screens",
+      ariaScaleSwitch: "Frame display scale",
+      ariaFrameViewport: "Scrollable physical 7.8-inch frame viewport",
+      ariaCliCommands: "CLI commands",
+      ariaCmdMode: "Command mode",
+      ariaCatalogFilters: "Catalog filters",
+      ariaClearSearch: "Clear search",
+      ariaCapabilityFilters: "Capability filters",
+      ariaFilterByTag: "Filter by tag",
+      navStage: "Stage",
+      navGallery: "Gallery",
+      navContribute: "Publish",
       github: "GitHub",
-      scaleFit: "Fit",
+      heroTitle: "Community screens for matte e-paper.",
+      heroCopy:
+        "Inspect deterministic 1872×1404 grayscale apps on a true-proportion 7.8\u2011inch frame and push any screen to your desk in one command.",
+      heroCta: "Inspect on frame",
+      prevScreen: "Previous screen",
+      nextScreen: "Next screen",
+      scaleFit: "Fit view",
       scaleActual: 'Actual 7.8" (158mm)',
-      openFullPng: "Open Full PNG ↗",
+      openFullPng: "Open PNG ↗",
       scaleNote:
-        "Rendered at physical 158mm active width (CSS mm varies slightly by display DPI). Scroll horizontally inside the stage if wider than your viewport.",
-      cmdPreviewLabel: "Zero-execution preview on frame",
-      cmdInstallLabel: "Install & verified run",
-      cmdSimLabel: "Offline simulator render",
+        "Rendered at physical 158mm active width (CSS mm varies slightly by display DPI). Scroll horizontally inside the plinth if wider than your viewport.",
+      cmdTabPreview: "Preview",
+      cmdTabInstall: "Install & run",
+      cmdTabSim: "Simulator",
+      cmdCaptionPreview: "Push the verified preview PNG straight to your frame with zero code execution.",
+      cmdCaptionInstall: "Install the package locally and run it on your frame with SHA-256 trust pinning.",
+      cmdCaptionSim: "Render the screen locally into an offline simulator directory with SHA-256 verification.",
       copy: "Copy",
       copied: "Copied",
       copyPreview: "Copy preview",
+      copyPreviewFor: (name) => `Copy preview command for ${name}`,
       downloadZip: "Download ZIP",
-      viewSource: "Source Code",
-      configTitle: "Configuration Options",
+      viewSource: "Source code",
+      shaLabel: "ZIP SHA-256 digest",
+      configTitle: "Configuration options",
       colOption: "Option",
       colType: "Type",
       colDefault: "Default",
       colDescription: "Description",
+      galleryHeading: "Community gallery",
       searchLabel: "Search community apps",
-      searchPlaceholder: "Search by name, id, author, or tag…",
+      searchPlaceholder: "Search by name, id, author, or tag...",
       filterOffline: "Offline only",
       filterZeroDep: "Zero-dep",
-      tagAll: "All",
+      tagAll: "All screens",
       emptyTitle: "No matching screens found",
       emptyHint: "Try clearing a tag or broadening your search term.",
       resetFilters: "Reset filters",
+      contributeTitle: "Publish your own screen",
+      contributeCopy:
+        "Pixer Hub apps are plain Python modules checked offline in CI and distributed with SHA-256 trust pinning.",
+      step1Title: "Scaffold a new app",
+      step1Desc: "Generate the manifest, starter renderer, README, and license under hub/apps/.",
+      step2Title: "Validate manifest and preview",
+      step2Desc:
+        "Run schema checks, static advisory scanning, and deterministic 1872×1404 preview rendering.",
+      step3Title: "Open a pull request",
+      step3Desc:
+        "Submit hub/apps/my-screen to ChyiYaqing/PixerTool. On merge, GitHub Actions packs the ZIP, renders the preview PNG, and updates this gallery.",
+      openPrLink: "Open GitHub pull requests",
       footerNote:
         "Static archival registry built by pixer-hub. Previews are deterministic 1872×1404 4-bit grayscale renders verified in CI.",
-      modalKicker: "Community Contribution",
-      modalTitle: "Submit an App to Pixer Hub",
-      modalIntro:
-        "Pixer Hub apps are plain Python modules verified offline by CI and distributed with SHA-256 trust pinning.",
-      step1Title: "Scaffold a new app",
-      step1Desc: "Generate manifest, starter renderer, README, and license under hub/apps/.",
-      step2Title: "Validate manifest & render preview",
-      step2Desc:
-        "Runs schema checks, advisory scanning, and deterministic 1872×1404 preview rendering.",
-      step3Title: "Open a Pull Request",
-      step3Desc:
-        "Commit your directory under hub/apps/my-screen and open a PR to ChyiYaqing/PixerTool. On merge, GitHub Actions packages the ZIP, generates the preview PNG, and updates this gallery.",
-      openPrLink: "Open GitHub Repository",
-      close: "Close",
-      appCount: (n) => (n === 1 ? "1 app" : `${n} apps`),
+      appCount: (n) => (n === 1 ? "1 screen" : `${n} screens`),
       showingCount: (shown, total) =>
-        shown === total ? `${total} apps` : `${shown} of ${total} apps`,
-      byAuthorLicense: (author, license) => `by ${author} · ${license}`,
+        shown === total ? `${total} screens` : `${shown} of ${total} screens`,
+      byAuthorLicense: (id, version, author, license) => `${id} · v${version} · ${author} · ${license}`,
       badgeOffline: "Offline",
-      badgeNetwork: (hosts) => `Network: ${hosts.join(", ")}`,
+      badgeNetwork: (hosts) => `Network (${hosts.join(", ")})`,
       badgeZeroDep: "Zero-dep",
-      badgePillow: "Pillow",
+      badgePillow: "Requires Pillow",
       badgeAdvisory: (n) => (n === 1 ? "1 advisory" : `${n} advisories`),
       advisoryHeading: "Static scan advisories",
-      orientationLandscape: "1872×1404 · Landscape",
-      orientationPortrait: "1404×1872 · Portrait",
-      viewingSeal: "On Frame",
+      orientationLandscape: "1872 × 1404 · Landscape",
+      orientationPortrait: "1404 × 1872 · Portrait",
+      viewingSeal: "On frame",
       refreshManual: "Manual refresh",
       refreshMinutes: (m) => `Every ${m}m`,
       refreshHours: (h) => (h === 1 ? "Hourly" : `Every ${h}h`),
       refreshDaily: "Daily",
       refreshDays: (d) => `Every ${d}d`,
-      announcedCopied: "Copied command to clipboard",
+      announcedCopied: "Copied to clipboard",
       announcedSelected: (name) => `Selected ${name} on frame stage`,
       catalogMissing:
         "Catalog data could not be loaded. Run `pixer-hub build` to generate index.json and catalog-data.js alongside this page.",
-      catalogEmpty: "The catalog currently contains no published apps.",
+      catalogEmpty: "The catalog currently contains no published screens.",
       previewAlt: (name) => `16-level grayscale e-paper preview of ${name}`,
       emptyDefault: "(empty)",
+      missingValue: "None",
       cmdUnsafeIdNotice:
         "CLI commands are disabled for this entry because its app identifier failed format validation.",
       cmdUnsafeShaNotice:
-        "Verified install and simulator commands are unavailable because the ZIP SHA-256 digest is missing or invalid.",
+        "Install and simulator commands are unavailable because the ZIP SHA-256 digest is missing or invalid.",
     },
     zh: {
-      pageTitle: 'Pixer Hub — 7.8" 墨水屏社区画廊',
+      pageTitle: 'Pixer Hub | 7.8" 墨水屏社区画廊',
       skipToContent: "跳转到应用画廊",
-      brandSubtitle: "7.8 英寸墨水屏应用目录",
-      submitApp: "提交应用",
+      ariaPrimaryNav: "主导航",
+      ariaLanguage: "切换语言",
+      ariaStepScreens: "切换上下屏画面",
+      ariaStageScreens: "可选社区屏幕列表",
+      ariaScaleSwitch: "画框显示比例",
+      ariaFrameViewport: "可横向滚动的 7.8 英寸实体画框视口",
+      ariaCliCommands: "CLI 命令面板",
+      ariaCmdMode: "命令模式切换",
+      ariaCatalogFilters: "应用筛选栏",
+      ariaClearSearch: "清空搜索关键词",
+      ariaCapabilityFilters: "能力筛选项",
+      ariaFilterByTag: "按标签筛选",
+      navStage: "真机展台",
+      navGallery: "作品墙",
+      navContribute: "提交应用",
       github: "GitHub",
-      scaleFit: "自适应",
+      heroTitle: "为 7.8 英寸墨水屏而生的社区画廊。",
+      heroCopy:
+        "在等比例 7.8 英寸哑光画框中预览 1872×1404 确定性灰度应用，一条命令即可安全推送到桌面相框。",
+      heroCta: "在真机展台预览",
+      prevScreen: "上一个画面",
+      nextScreen: "下一个画面",
+      scaleFit: "自适应视图",
       scaleActual: '7.8" 实际尺寸 (158mm)',
       openFullPng: "查看原图 PNG ↗",
       scaleNote:
-        "按 158mm 物理可视宽度渲染（不同显示器的 CSS 毫米精度略有差异）。若超出视口可在画框区域横向滚动。",
-      cmdPreviewLabel: "零执行直推预览到画框",
-      cmdInstallLabel: "安装并校验 SHA-256 运行",
-      cmdSimLabel: "离线模拟器本地渲染",
+        "按 158mm 物理可视宽度渲染（不同显示器的 CSS 毫米精度略有差异）。若超出视口可在展台内横向滚动。",
+      cmdTabPreview: "直推预览",
+      cmdTabInstall: "安装运行",
+      cmdTabSim: "本地模拟",
+      cmdCaptionPreview: "零代码执行，直接将 CI 校验过的预览图推送到桌面画框查看效果。",
+      cmdCaptionInstall: "安装应用包到本地，并通过 SHA-256 哈希锁定运行后刷新画框。",
+      cmdCaptionSim: "在本地离线模拟器目录渲染输出，同样经过 SHA-256 完整性校验。",
       copy: "复制",
       copied: "已复制",
       copyPreview: "复制预览命令",
+      copyPreviewFor: (name) => `复制预览命令：${name}`,
       downloadZip: "下载 ZIP",
       viewSource: "查看源码",
+      shaLabel: "ZIP SHA-256 校验值",
       configTitle: "可配置参数",
       colOption: "参数名",
       colType: "类型",
       colDefault: "默认值",
       colDescription: "说明",
+      galleryHeading: "社区作品墙",
       searchLabel: "搜索社区应用",
-      searchPlaceholder: "按名称、ID、作者或标签搜索…",
+      searchPlaceholder: "按名称、ID、作者或标签搜索...",
       filterOffline: "仅纯离线",
       filterZeroDep: "零外部依赖",
-      tagAll: "全部",
+      tagAll: "全部作品",
       emptyTitle: "没有找到匹配的屏幕应用",
       emptyHint: "尝试清除筛选标签或更换关键词。",
       resetFilters: "重置筛选",
-      footerNote:
-        "由 pixer-hub 构建的纯静态归档目录。所有预览图均由 CI 确定性渲染为 1872×1404 16 阶灰度 PNG。",
-      modalKicker: "社区贡献",
-      modalTitle: "向 Pixer Hub 提交应用",
-      modalIntro:
+      contributeTitle: "发布你的墨水屏应用",
+      contributeCopy:
         "Pixer Hub 应用是纯 Python 模块，经 CI 离线校验并通过 SHA-256 信任固定分发。",
       step1Title: "创建应用脚手架",
       step1Desc: "在 hub/apps/ 下生成清单文件、示例渲染脚本、README 与许可证。",
       step2Title: "校验清单并渲染预览",
-      step2Desc: "执行 Schema 校验、静态风险提示扫描以及确定性 1872×1404 预览渲染。",
+      step2Desc: "执行 Schema 校验、静态风险扫描以及确定性 1872×1404 预览渲染。",
       step3Title: "提交 Pull Request",
       step3Desc:
-        "提交 hub/apps/my-screen 目录并向 ChyiYaqing/PixerTool 发起 PR。合并后 GitHub Actions 会自动打包 ZIP、生成预览图并更新本画廊。",
-      openPrLink: "前往 GitHub 仓库",
-      close: "关闭",
-      appCount: (n) => `${n} 个应用`,
+        "提交 hub/apps/my-screen 到 ChyiYaqing/PixerTool。合并后 GitHub Actions 自动打包 ZIP、生成预览图并更新本画廊。",
+      openPrLink: "前往 GitHub 提交 PR",
+      footerNote:
+        "由 pixer-hub 构建的纯静态归档目录。所有预览图均由 CI 确定性渲染为 1872×1404 16 阶灰度 PNG。",
+      appCount: (n) => `${n} 款屏幕`,
       showingCount: (shown, total) =>
-        shown === total ? `共 ${total} 个应用` : `显示 ${shown} / ${total} 个应用`,
-      byAuthorLicense: (author, license) => `${author} · ${license}`,
+        shown === total ? `共 ${total} 款作品` : `显示 ${shown} / ${total} 款作品`,
+      byAuthorLicense: (id, version, author, license) => `${id} · v${version} · ${author} · ${license}`,
       badgeOffline: "纯离线",
-      badgeNetwork: (hosts) => `联网：${hosts.join(", ")}`,
+      badgeNetwork: (hosts) => `联网 (${hosts.join(", ")})`,
       badgeZeroDep: "零依赖",
       badgePillow: "需 Pillow",
       badgeAdvisory: (n) => `${n} 条静态提示`,
       advisoryHeading: "静态扫描提示",
-      orientationLandscape: "1872×1404 · 横屏",
-      orientationPortrait: "1404×1872 · 竖屏",
-      viewingSeal: "当前展示",
+      orientationLandscape: "1872 × 1404 · 横屏",
+      orientationPortrait: "1404 × 1872 · 竖屏",
+      viewingSeal: "当前展台",
       refreshManual: "手动刷新",
       refreshMinutes: (m) => `每 ${m} 分钟`,
       refreshHours: (h) => (h === 1 ? "每小时" : `每 ${h} 小时`),
       refreshDaily: "每日刷新",
       refreshDays: (d) => `每 ${d} 天`,
-      announcedCopied: "命令已复制到剪贴板",
-      announcedSelected: (name) => `已在画框展示 ${name}`,
+      announcedCopied: "已复制到剪贴板",
+      announcedSelected: (name) => `已在真机展台切换至 ${name}`,
       catalogMissing:
         "未能加载目录数据。请运行 `pixer-hub build` 生成 index.json 与 catalog-data.js 后再打开页面。",
-      catalogEmpty: "当前目录中尚未发布任何应用。",
+      catalogEmpty: "当前目录中尚未发布任何屏幕应用。",
       previewAlt: (name) => `${name} 的 16 阶灰度墨水屏预览图`,
       emptyDefault: "（空）",
+      missingValue: "无",
       cmdUnsafeIdNotice: "该条目的应用 ID 未通过格式校验，已禁用快捷 CLI 命令。",
       cmdUnsafeShaNotice: "该条目缺少有效的 ZIP SHA-256 校验值，已禁用需哈希锁定的安装与模拟命令。",
     },
@@ -163,7 +212,16 @@
 
   function isSafeRelPath(raw) {
     if (typeof raw !== "string" || !raw) return false;
-    if (raw.startsWith("/") || raw.endsWith("/") || raw.includes("\\")) return false;
+    if (
+      raw.startsWith("/") ||
+      raw.endsWith("/") ||
+      raw.includes("\\") ||
+      raw.includes("%") ||
+      raw.includes("?") ||
+      raw.includes("#")
+    ) {
+      return false;
+    }
     for (let i = 0; i < raw.length; i += 1) {
       if (raw.charCodeAt(i) < 32) return false;
     }
@@ -282,7 +340,10 @@
         idSafe && shaSafe
           ? `pixer-hub install ${id} && pixer-hub run ${id} --host FRAME_IP --firmware partial --trust-sha256 ${sha}`
           : null,
-      sim: idSafe && shaSafe ? `pixer-hub run ${id} --sim-dir ./sim_output --trust-sha256 ${sha}` : null,
+      sim:
+        idSafe && shaSafe
+          ? `pixer-hub run ${id} --sim-dir ./sim_output --trust-sha256 ${sha}`
+          : null,
     };
   }
 
@@ -300,8 +361,7 @@
 
   function formatDefaultValue(value, dict) {
     if (value === "") return dict.emptyDefault;
-    if (typeof value === "boolean" || typeof value === "number") return String(value);
-    if (value === null || value === undefined) return "—";
+    if (value === null || value === undefined) return dict.missingValue;
     return String(value);
   }
 
@@ -366,6 +426,7 @@
         // Fall through to execCommand fallback.
       }
     }
+    const prevFocus = document.activeElement;
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
@@ -381,6 +442,9 @@
       ok = false;
     }
     document.body.removeChild(ta);
+    if (prevFocus && typeof prevFocus.focus === "function") {
+      prevFocus.focus({ preventScroll: true });
+    }
     return ok;
   }
 
@@ -390,26 +454,85 @@
     }
   }
 
+  function createCopyIconWrap() {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const wrap = document.createElement("span");
+    wrap.className = "copy-icon-wrap";
+    wrap.setAttribute("aria-hidden", "true");
+
+    const copySvg = document.createElementNS(svgNS, "svg");
+    copySvg.setAttribute("class", "icon-copy");
+    copySvg.setAttribute("width", "14");
+    copySvg.setAttribute("height", "14");
+    copySvg.setAttribute("viewBox", "0 0 16 16");
+    copySvg.setAttribute("fill", "none");
+
+    const rect = document.createElementNS(svgNS, "rect");
+    rect.setAttribute("x", "5.25");
+    rect.setAttribute("y", "5.25");
+    rect.setAttribute("width", "8.5");
+    rect.setAttribute("height", "8.5");
+    rect.setAttribute("rx", "1.5");
+    rect.setAttribute("stroke", "currentColor");
+    rect.setAttribute("stroke-width", "1.4");
+
+    const backPath = document.createElementNS(svgNS, "path");
+    backPath.setAttribute(
+      "d",
+      "M10.75 5.25V3.5C10.75 2.81 10.19 2.25 9.5 2.25H3.5C2.81 2.25 2.25 2.81 2.25 3.5V9.5C2.25 10.19 2.81 10.75 3.5 10.75H5.25"
+    );
+    backPath.setAttribute("stroke", "currentColor");
+    backPath.setAttribute("stroke-width", "1.4");
+
+    copySvg.appendChild(rect);
+    copySvg.appendChild(backPath);
+
+    const checkSvg = document.createElementNS(svgNS, "svg");
+    checkSvg.setAttribute("class", "icon-check");
+    checkSvg.setAttribute("width", "14");
+    checkSvg.setAttribute("height", "14");
+    checkSvg.setAttribute("viewBox", "0 0 16 16");
+    checkSvg.setAttribute("fill", "none");
+
+    const checkPath = document.createElementNS(svgNS, "path");
+    checkPath.setAttribute("d", "M3.25 8.5L6.5 11.75L12.75 4.75");
+    checkPath.setAttribute("stroke", "currentColor");
+    checkPath.setAttribute("stroke-width", "1.75");
+    checkPath.setAttribute("stroke-linecap", "round");
+    checkPath.setAttribute("stroke-linejoin", "round");
+
+    checkSvg.appendChild(checkPath);
+
+    wrap.appendChild(copySvg);
+    wrap.appendChild(checkSvg);
+    return wrap;
+  }
+
   const state = {
     apps: [],
     selectedId: null,
     statusKey: null,
     lang: detectInitialLang(),
     scaleMode: "fit",
+    cmdTab: "preview",
     search: "",
     activeTag: null,
     offlineOnly: false,
     zeroDepOnly: false,
+    hasRenderedGalleryOnce: false,
   };
 
   const els = {
+    siteHeader: document.getElementById("site-header"),
     headerAppCount: document.getElementById("header-app-count"),
     langEn: document.getElementById("lang-en"),
     langZh: document.getElementById("lang-zh"),
-    openSubmitModal: document.getElementById("open-submit-modal"),
     statusBanner: document.getElementById("status-banner"),
     stageSection: document.getElementById("frame-stage"),
-    stageGrid: document.getElementById("stage-grid"),
+    stagePrevBtn: document.getElementById("stage-prev-btn"),
+    stageNextBtn: document.getElementById("stage-next-btn"),
+    stageTabs: document.getElementById("stage-tabs"),
+    frameViewport: document.getElementById("frame-viewport"),
     pixerBezel: document.getElementById("pixer-bezel"),
     epaperAperture: document.getElementById("epaper-aperture"),
     stagePreviewImg: document.getElementById("stage-preview-img"),
@@ -418,30 +541,30 @@
     scaleNote: document.getElementById("scale-note"),
     stageOrientation: document.getElementById("stage-orientation"),
     stageFullPng: document.getElementById("stage-full-png"),
-    stageAppId: document.getElementById("stage-app-id"),
-    stageAppVersion: document.getElementById("stage-app-version"),
-    stageAppByline: document.getElementById("stage-app-byline"),
     stageAppTitle: document.getElementById("stage-app-title"),
+    stageAppByline: document.getElementById("stage-app-byline"),
     stageAppSummary: document.getElementById("stage-app-summary"),
     stageAppDescription: document.getElementById("stage-app-description"),
-    stageBadges: document.getElementById("stage-badges"),
+    stageMetaLine: document.getElementById("stage-meta-line"),
     stageAdvisories: document.getElementById("stage-advisories"),
+    cmdTablist: document.getElementById("cmd-tablist"),
+    cmdTabPreview: document.getElementById("cmd-tab-preview"),
+    cmdTabInstall: document.getElementById("cmd-tab-install"),
+    cmdTabSim: document.getElementById("cmd-tab-sim"),
+    cmdTabpanel: document.getElementById("cmd-tabpanel"),
+    copyActiveCmd: document.getElementById("copy-active-cmd"),
+    activeCmdCaption: document.getElementById("active-cmd-caption"),
+    activeCmdPre: document.getElementById("active-cmd-pre"),
+    activeCmdText: document.getElementById("active-cmd-text"),
     cmdUnsafeNotice: document.getElementById("cmd-unsafe-notice"),
-    cmdPreviewItem: document.getElementById("cmd-preview-item"),
-    cmdInstallItem: document.getElementById("cmd-install-item"),
-    cmdSimItem: document.getElementById("cmd-sim-item"),
-    cmdPreviewText: document.getElementById("cmd-preview-text"),
-    cmdInstallText: document.getElementById("cmd-install-text"),
-    cmdSimText: document.getElementById("cmd-sim-text"),
-    copyPreviewCmd: document.getElementById("copy-preview-cmd"),
-    copyInstallCmd: document.getElementById("copy-install-cmd"),
-    copySimCmd: document.getElementById("copy-sim-cmd"),
     stageDownloadZip: document.getElementById("stage-download-zip"),
     stageSourceLink: document.getElementById("stage-source-link"),
     stageSha256: document.getElementById("stage-sha256"),
     copyShaBtn: document.getElementById("copy-sha-btn"),
     stageConfigBlock: document.getElementById("stage-config-block"),
     stageConfigBody: document.getElementById("stage-config-body"),
+    gallerySection: document.getElementById("gallery"),
+    filterBar: document.getElementById("filter-bar"),
     searchInput: document.getElementById("search-input"),
     searchClear: document.getElementById("search-clear"),
     toggleOffline: document.getElementById("toggle-offline"),
@@ -451,16 +574,14 @@
     galleryGrid: document.getElementById("gallery-grid"),
     emptyState: document.getElementById("empty-state"),
     resetFiltersBtn: document.getElementById("reset-filters-btn"),
-    modalBackdrop: document.getElementById("submit-modal-backdrop"),
-    modalDialog: document.getElementById("submit-modal"),
-    closeSubmitModal: document.getElementById("close-submit-modal"),
-    dismissSubmitModal: document.getElementById("dismiss-submit-modal"),
     liveAnnouncer: document.getElementById("live-announcer"),
   };
 
   let refreshTimerId = null;
-  let lastModalTrigger = null;
-  const copyResetTimers = new WeakMap();
+  const activeCopyStates = new Map();
+  const stageTabButtons = new Map();
+  const tagButtons = new Map();
+  const galleryExhibits = new Map();
 
   function dict() {
     return I18N[state.lang] || I18N.en;
@@ -473,19 +594,40 @@
     }, 20);
   }
 
+  function resetCopyButton(button) {
+    const rec = activeCopyStates.get(button);
+    if (rec) {
+      window.clearTimeout(rec.timer);
+      activeCopyStates.delete(button);
+    }
+    button.classList.remove("is-copied");
+    const labelKey = (rec && rec.labelKey) || button.getAttribute("data-copy-label-key") || "copy";
+    const labelEl = button.querySelector(".copy-btn-label") || button;
+    const t = dict();
+    if (typeof t[labelKey] === "string") {
+      labelEl.textContent = t[labelKey];
+    }
+  }
+
+  function resetAllCopyButtons() {
+    for (const button of Array.from(activeCopyStates.keys())) {
+      resetCopyButton(button);
+    }
+  }
+
   function flashCopyButton(button, labelKey) {
     const t = dict();
     const key = labelKey || "copy";
-    const existing = copyResetTimers.get(button);
-    if (existing) window.clearTimeout(existing);
+    button.setAttribute("data-copy-label-key", key);
+    const existing = activeCopyStates.get(button);
+    if (existing) window.clearTimeout(existing.timer);
+    const labelEl = button.querySelector(".copy-btn-label") || button;
     button.classList.add("is-copied");
-    button.textContent = t.copied;
+    labelEl.textContent = t.copied;
     const timer = window.setTimeout(() => {
-      button.classList.remove("is-copied");
-      button.textContent = dict()[key] || dict().copy;
-      copyResetTimers.delete(button);
+      resetCopyButton(button);
     }, 1600);
-    copyResetTimers.set(button, timer);
+    activeCopyStates.set(button, { timer, labelKey: key });
   }
 
   async function handleCopy(text, button, labelKey) {
@@ -521,26 +663,54 @@
     return state.apps.find((item) => item.manifest.id === state.selectedId) || state.apps[0];
   }
 
-  function readInitialAppIdFromUrl() {
+  function safeDecodeUriComponent(raw) {
+    try {
+      return decodeURIComponent(raw);
+    } catch (_err) {
+      return raw;
+    }
+  }
+
+  function readAppIdFromUrl() {
+    const rawHash = window.location.hash.replace(/^#/, "");
+    if (rawHash.startsWith("app=")) {
+      return safeDecodeUriComponent(rawHash.slice(4));
+    }
     const params = new URLSearchParams(window.location.search);
     const fromQuery = params.get("app");
     if (fromQuery) return fromQuery;
-    const hash = window.location.hash.replace(/^#/, "");
-    if (hash && hash !== "top" && hash !== "main-content") {
-      return hash.startsWith("app=") ? hash.slice(4) : hash;
+    if (
+      rawHash &&
+      rawHash !== "top" &&
+      rawHash !== "main-content" &&
+      rawHash !== "frame-stage" &&
+      rawHash !== "gallery" &&
+      rawHash !== "contribute"
+    ) {
+      return safeDecodeUriComponent(rawHash);
     }
     return null;
   }
 
   function updateUrlHash(appId) {
     try {
-      const target = `#${encodeURIComponent(appId)}`;
-      if (window.location.hash !== target) {
-        window.history.replaceState(null, "", target);
+      const targetHash = `#app=${encodeURIComponent(appId)}`;
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("app")) {
+        params.delete("app");
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${targetHash}`;
+        window.history.replaceState(null, "", nextUrl);
+      } else if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, "", targetHash);
       }
     } catch (_err) {
       // Ignore history restrictions in sandboxed environments.
     }
+  }
+
+  function updateHeaderScrollState() {
+    els.siteHeader.classList.toggle("is-scrolled", window.scrollY > 12);
   }
 
   function applyStaticTranslations() {
@@ -553,6 +723,14 @@
       const key = nodes[i].getAttribute("data-i18n");
       if (key && typeof t[key] === "string") {
         nodes[i].textContent = t[key];
+      }
+    }
+
+    const ariaNodes = document.querySelectorAll("[data-i18n-aria]");
+    for (let i = 0; i < ariaNodes.length; i += 1) {
+      const key = ariaNodes[i].getAttribute("data-i18n-aria");
+      if (key && typeof t[key] === "string") {
+        ariaNodes[i].setAttribute("aria-label", t[key]);
       }
     }
 
@@ -569,21 +747,104 @@
   function renderScaleState() {
     const isActual = state.scaleMode === "actual";
     els.pixerBezel.setAttribute("data-scale", state.scaleMode);
-    els.stageGrid.classList.toggle("is-actual-size", isActual);
+    els.frameViewport.classList.toggle("is-actual-scroll", isActual);
+    if (isActual) {
+      els.frameViewport.setAttribute("tabindex", "0");
+      els.frameViewport.setAttribute("role", "region");
+      els.frameViewport.setAttribute("aria-label", dict().ariaFrameViewport);
+    } else {
+      els.frameViewport.removeAttribute("tabindex");
+      els.frameViewport.removeAttribute("role");
+      els.frameViewport.removeAttribute("aria-label");
+    }
     els.scaleFit.setAttribute("aria-pressed", String(!isActual));
     els.scaleActual.setAttribute("aria-pressed", String(isActual));
     els.scaleNote.hidden = !isActual;
   }
 
-  function createBadge(text, modifierClass) {
-    const span = document.createElement("span");
-    span.className = modifierClass ? `meta-badge ${modifierClass}` : "meta-badge";
-    span.textContent = text;
-    return span;
+  function buildStageTabs() {
+    clearChildren(els.stageTabs);
+    stageTabButtons.clear();
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < state.apps.length; i += 1) {
+      const entry = state.apps[i];
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "stage-tab";
+      btn.setAttribute("aria-pressed", String(entry.manifest.id === state.selectedId));
+      btn.textContent = entry.manifest.name;
+      btn.addEventListener("click", () => {
+        selectApp(entry.manifest.id, { scrollToStage: false, focusStageTitle: false });
+      });
+      stageTabButtons.set(entry.manifest.id, btn);
+      fragment.appendChild(btn);
+    }
+    els.stageTabs.appendChild(fragment);
+  }
+
+  function syncStageTabs(scrollIntoView) {
+    for (const [id, btn] of stageTabButtons.entries()) {
+      const isSelected = id === state.selectedId;
+      btn.setAttribute("aria-pressed", String(isSelected));
+      if (isSelected && scrollIntoView && typeof btn.scrollIntoView === "function") {
+        btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
+  }
+
+  function getCmdTabButton(tabName) {
+    if (tabName === "install") return els.cmdTabInstall;
+    if (tabName === "sim") return els.cmdTabSim;
+    return els.cmdTabPreview;
+  }
+
+  function renderCommandDeck(entry, cmds) {
+    const t = dict();
+    const resolvedCmds = cmds || buildCommands(entry);
+    resetCopyButton(els.copyActiveCmd);
+
+    for (let i = 0; i < CMD_TABS.length; i += 1) {
+      const name = CMD_TABS[i];
+      const btn = getCmdTabButton(name);
+      const active = state.cmdTab === name;
+      btn.setAttribute("aria-selected", String(active));
+      btn.setAttribute("tabindex", active ? "0" : "-1");
+    }
+    els.cmdTabpanel.setAttribute("aria-labelledby", getCmdTabButton(state.cmdTab).id);
+
+    const captionMap = {
+      preview: t.cmdCaptionPreview,
+      install: t.cmdCaptionInstall,
+      sim: t.cmdCaptionSim,
+    };
+    els.activeCmdCaption.textContent = captionMap[state.cmdTab] || t.cmdCaptionPreview;
+
+    const activeCmd = resolvedCmds[state.cmdTab] || null;
+    if (activeCmd) {
+      els.activeCmdPre.hidden = false;
+      els.activeCmdText.textContent = activeCmd;
+      els.copyActiveCmd.disabled = false;
+    } else {
+      els.activeCmdPre.hidden = true;
+      els.activeCmdText.textContent = "";
+      els.copyActiveCmd.disabled = true;
+    }
+
+    if (!resolvedCmds.idSafe) {
+      els.cmdUnsafeNotice.textContent = t.cmdUnsafeIdNotice;
+      els.cmdUnsafeNotice.hidden = false;
+    } else if (!resolvedCmds.shaSafe && state.cmdTab !== "preview") {
+      els.cmdUnsafeNotice.textContent = t.cmdUnsafeShaNotice;
+      els.cmdUnsafeNotice.hidden = false;
+    } else {
+      els.cmdUnsafeNotice.textContent = "";
+      els.cmdUnsafeNotice.hidden = true;
+    }
   }
 
   function renderStage(options) {
     const animate = Boolean(options && options.animate);
+    const scrollTab = Boolean(options && options.scrollTab);
     const entry = getSelectedEntry();
     if (!entry) {
       els.stageSection.hidden = true;
@@ -595,42 +856,51 @@
     const m = entry.manifest;
     const cmds = buildCommands(entry);
 
+    syncStageTabs(scrollTab);
+    resetCopyButton(els.copyShaBtn);
+
     els.pixerBezel.setAttribute("data-orientation", m.orientation);
-    els.stagePreviewImg.src = entry.previewPath;
-    els.stagePreviewImg.alt = t.previewAlt(m.name);
+    els.stagePreviewImg.width = m.orientation === "portrait" ? 1404 : 1872;
+    els.stagePreviewImg.height = m.orientation === "portrait" ? 1872 : 1404;
+    if (entry.previewPath) {
+      els.stagePreviewImg.src = entry.previewPath;
+      els.stagePreviewImg.alt = t.previewAlt(m.name);
+      els.stagePreviewImg.hidden = false;
+    } else {
+      els.stagePreviewImg.removeAttribute("src");
+      els.stagePreviewImg.alt = "";
+      els.stagePreviewImg.hidden = true;
+    }
     if (animate) {
       triggerEinkRefresh();
     }
 
     els.stageOrientation.textContent =
       m.orientation === "portrait" ? t.orientationPortrait : t.orientationLandscape;
-    els.stageFullPng.href = entry.previewPath || "#";
 
-    els.stageAppId.textContent = m.id;
-    els.stageAppVersion.textContent = `v${m.version}`;
-    els.stageAppByline.textContent = t.byAuthorLicense(m.author, m.license);
+    if (entry.previewPath) {
+      els.stageFullPng.href = entry.previewPath;
+      els.stageFullPng.hidden = false;
+    } else {
+      els.stageFullPng.removeAttribute("href");
+      els.stageFullPng.hidden = true;
+    }
+
     els.stageAppTitle.textContent = m.name;
+    els.stageAppByline.textContent = t.byAuthorLicense(m.id, m.version, m.author, m.license);
     els.stageAppSummary.textContent = m.summary;
     els.stageAppDescription.textContent = m.description;
     els.stageAppDescription.hidden = !m.description;
 
-    clearChildren(els.stageBadges);
-    if (m.network.length === 0) {
-      els.stageBadges.appendChild(createBadge(t.badgeOffline, "meta-badge-ink"));
-    } else {
-      els.stageBadges.appendChild(createBadge(t.badgeNetwork(m.network), "meta-badge-ink"));
-    }
-    if (m.requires.includes("pillow")) {
-      els.stageBadges.appendChild(createBadge(t.badgePillow));
-    } else {
-      els.stageBadges.appendChild(createBadge(t.badgeZeroDep));
-    }
-    els.stageBadges.appendChild(createBadge(formatRefresh(m.refreshMinutes, t)));
+    const metaParts = [
+      m.network.length === 0 ? t.badgeOffline : t.badgeNetwork(m.network),
+      m.requires.includes("pillow") ? t.badgePillow : t.badgeZeroDep,
+      formatRefresh(m.refreshMinutes, t),
+    ];
     if (entry.advisories.length > 0) {
-      els.stageBadges.appendChild(
-        createBadge(t.badgeAdvisory(entry.advisories.length), "meta-badge-advisory")
-      );
+      metaParts.push(t.badgeAdvisory(entry.advisories.length));
     }
+    els.stageMetaLine.textContent = metaParts.join(" · ");
 
     clearChildren(els.stageAdvisories);
     if (entry.advisories.length > 0) {
@@ -651,31 +921,18 @@
       els.stageAdvisories.hidden = true;
     }
 
-    els.cmdPreviewItem.hidden = !cmds.preview;
-    els.cmdPreviewText.textContent = cmds.preview || "";
-    els.copyPreviewCmd.disabled = !cmds.preview;
+    renderCommandDeck(entry, cmds);
 
-    els.cmdInstallItem.hidden = !cmds.install;
-    els.cmdInstallText.textContent = cmds.install || "";
-    els.copyInstallCmd.disabled = !cmds.install;
-
-    els.cmdSimItem.hidden = !cmds.sim;
-    els.cmdSimText.textContent = cmds.sim || "";
-    els.copySimCmd.disabled = !cmds.sim;
-
-    if (!cmds.idSafe) {
-      els.cmdUnsafeNotice.textContent = t.cmdUnsafeIdNotice;
-      els.cmdUnsafeNotice.hidden = false;
-    } else if (!cmds.shaSafe) {
-      els.cmdUnsafeNotice.textContent = t.cmdUnsafeShaNotice;
-      els.cmdUnsafeNotice.hidden = false;
+    if (entry.zipPath) {
+      els.stageDownloadZip.href = entry.zipPath;
+      els.stageDownloadZip.hidden = false;
     } else {
-      els.cmdUnsafeNotice.textContent = "";
-      els.cmdUnsafeNotice.hidden = true;
+      els.stageDownloadZip.removeAttribute("href");
+      els.stageDownloadZip.hidden = true;
     }
 
-    els.stageDownloadZip.href = entry.zipPath || "#";
-    els.stageSha256.textContent = cmds.shaSafe ? entry.zipSha256 : "—";
+    els.stageSha256.textContent = cmds.shaSafe ? entry.zipSha256 : t.missingValue;
+    els.stageSha256.title = cmds.shaSafe ? entry.zipSha256 : "";
     els.copyShaBtn.hidden = !cmds.shaSafe;
     els.copyShaBtn.disabled = !cmds.shaSafe;
 
@@ -724,58 +981,83 @@
     }
   }
 
-  function renderTagRail() {
+  function buildTagRail() {
     const t = dict();
     const tags = collectTags(state.apps);
     clearChildren(els.tagRail);
+    tagButtons.clear();
 
     const allBtn = document.createElement("button");
     allBtn.type = "button";
-    allBtn.className = "tag-pill";
+    allBtn.className = "tag-tab";
     allBtn.setAttribute("aria-pressed", String(state.activeTag === null));
     allBtn.textContent = t.tagAll;
     allBtn.addEventListener("click", () => {
       state.activeTag = null;
-      renderTagRail();
+      syncTagRail();
       renderGallery();
     });
+    tagButtons.set(null, allBtn);
     els.tagRail.appendChild(allBtn);
 
     for (let i = 0; i < tags.length; i += 1) {
       const tag = tags[i];
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "tag-pill";
+      btn.className = "tag-tab";
       btn.setAttribute("aria-pressed", String(state.activeTag === tag));
-      btn.textContent = `#${tag}`;
+      btn.textContent = tag;
       btn.addEventListener("click", () => {
         state.activeTag = state.activeTag === tag ? null : tag;
-        renderTagRail();
+        syncTagRail();
         renderGallery();
       });
+      tagButtons.set(tag, btn);
       els.tagRail.appendChild(btn);
     }
   }
 
+  function syncTagRail() {
+    const allBtn = tagButtons.get(null);
+    if (allBtn) {
+      allBtn.textContent = dict().tagAll;
+    }
+    for (const [tag, btn] of tagButtons.entries()) {
+      btn.setAttribute("aria-pressed", String(state.activeTag === tag));
+    }
+  }
+
+  function updateGallerySelection() {
+    const t = dict();
+    for (const [id, rec] of galleryExhibits.entries()) {
+      const isSelected = id === state.selectedId;
+      rec.exhibit.classList.toggle("is-selected", isSelected);
+      rec.titleBtn.setAttribute("aria-pressed", String(isSelected));
+      rec.status.textContent = isSelected ? t.viewingSeal : `v${rec.version}`;
+    }
+  }
+
   function selectApp(appId, options) {
-    const scrollIfMobile = Boolean(options && options.scrollIfMobile);
-    if (state.selectedId === appId) {
-      if (scrollIfMobile && window.innerWidth <= 980) {
-        els.stageSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    const scrollToStage = Boolean(options && options.scrollToStage);
+    const focusStageTitle = Boolean(options && options.focusStageTitle);
+    const scrollTab = Boolean(options && options.scrollTab);
+    const updateHash = !options || options.updateHash !== false;
+    const changed = state.selectedId !== appId;
+
+    if (changed) {
+      state.selectedId = appId;
+      if (updateHash) {
+        updateUrlHash(appId);
       }
-      return;
-    }
-    state.selectedId = appId;
-    updateUrlHash(appId);
-    renderStage({ animate: true });
-    renderGallery();
-
-    const selected = getSelectedEntry();
-    if (selected) {
-      announce(dict().announcedSelected(selected.manifest.name));
+      renderStage({ animate: true, scrollTab });
+      updateGallerySelection();
+      const selected = getSelectedEntry();
+      if (selected) {
+        announce(dict().announcedSelected(selected.manifest.name));
+      }
     }
 
-    if (scrollIfMobile && window.innerWidth <= 980) {
+    if (scrollToStage) {
       const prefersReduced =
         window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       els.stageSection.scrollIntoView({
@@ -783,13 +1065,22 @@
         block: "start",
       });
     }
+
+    if (focusStageTitle) {
+      els.stageAppTitle.focus({ preventScroll: true });
+    }
   }
 
-  function createCardChip(text, isAdvisory) {
-    const span = document.createElement("span");
-    span.className = isAdvisory ? "card-chip card-chip-advisory" : "card-chip";
-    span.textContent = text;
-    return span;
+  function stepStage(delta) {
+    if (state.apps.length < 2) return;
+    const currentIndex = state.apps.findIndex((item) => item.manifest.id === state.selectedId);
+    const startIndex = currentIndex >= 0 ? currentIndex : 0;
+    const nextIndex = (startIndex + delta + state.apps.length) % state.apps.length;
+    selectApp(state.apps[nextIndex].manifest.id, {
+      scrollToStage: false,
+      focusStageTitle: false,
+      scrollTab: true,
+    });
   }
 
   function renderGallery() {
@@ -803,10 +1094,15 @@
 
     els.filterSummary.textContent = t.showingCount(filtered.length, state.apps.length);
     els.searchClear.hidden = !state.search;
-    els.toggleOffline.setAttribute("aria-pressed", String(state.offlineOnly));
-    els.toggleZeroDep.setAttribute("aria-pressed", String(state.zeroDepOnly));
+    els.toggleOffline.checked = state.offlineOnly;
+    els.toggleZeroDep.checked = state.zeroDepOnly;
+
+    els.galleryGrid.classList.toggle("is-initial-load", !state.hasRenderedGalleryOnce);
+    state.hasRenderedGalleryOnce = true;
 
     clearChildren(els.galleryGrid);
+    galleryExhibits.clear();
+
     if (filtered.length === 0) {
       els.emptyState.hidden = state.apps.length === 0;
       return;
@@ -820,103 +1116,109 @@
       const isSelected = m.id === state.selectedId;
       const cmds = buildCommands(entry);
 
-      const card = document.createElement("article");
-      card.className = isSelected ? "app-card is-selected" : "app-card";
+      const exhibit = document.createElement("article");
+      exhibit.className = isSelected ? "exhibit is-selected" : "exhibit";
+      exhibit.setAttribute("data-orientation", m.orientation);
+      exhibit.style.setProperty("--stagger", String(Math.min(i, 6)));
 
-      const frame = document.createElement("div");
-      frame.className = "card-frame";
+      const mat = document.createElement("div");
+      mat.className = "exhibit-mat";
 
       const aperture = document.createElement("div");
-      aperture.className = "card-aperture";
+      aperture.className = "exhibit-aperture";
 
-      const img = document.createElement("img");
-      img.className = "card-preview";
-      img.src = entry.previewPath;
-      img.alt = t.previewAlt(m.name);
-      img.loading = "lazy";
-      img.decoding = "async";
-      aperture.appendChild(img);
-      frame.appendChild(aperture);
-
-      if (isSelected) {
-        const seal = document.createElement("span");
-        seal.className = "card-active-seal";
-        seal.textContent = t.viewingSeal;
-        frame.appendChild(seal);
+      if (entry.previewPath) {
+        const img = document.createElement("img");
+        img.className = "exhibit-preview";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.width = m.orientation === "portrait" ? 1404 : 1872;
+        img.height = m.orientation === "portrait" ? 1872 : 1404;
+        img.alt = t.previewAlt(m.name);
+        img.src = entry.previewPath;
+        aperture.appendChild(img);
       }
+      mat.appendChild(aperture);
 
       const body = document.createElement("div");
-      body.className = "card-body";
+      body.className = "exhibit-body";
 
-      const titleRow = document.createElement("div");
-      titleRow.className = "card-title-row";
+      const topRow = document.createElement("div");
+      topRow.className = "exhibit-top-row";
+
+      const heading = document.createElement("h3");
+      heading.className = "exhibit-heading";
 
       const titleBtn = document.createElement("button");
       titleBtn.type = "button";
-      titleBtn.className = "card-title-btn";
+      titleBtn.className = "exhibit-title-btn";
       titleBtn.textContent = m.name;
       titleBtn.setAttribute("aria-pressed", String(isSelected));
       titleBtn.addEventListener("click", () => {
-        selectApp(m.id, { scrollIfMobile: true });
+        selectApp(m.id, { scrollToStage: true, focusStageTitle: true, scrollTab: true });
       });
+      heading.appendChild(titleBtn);
 
-      const version = document.createElement("span");
-      version.className = "card-version";
-      version.textContent = `v${m.version}`;
+      const status = document.createElement("span");
+      status.className = "exhibit-status";
+      status.textContent = isSelected ? t.viewingSeal : `v${m.version}`;
 
-      titleRow.appendChild(titleBtn);
-      titleRow.appendChild(version);
-
-      const author = document.createElement("p");
-      author.className = "card-author";
-      author.textContent = m.author;
+      topRow.appendChild(heading);
+      topRow.appendChild(status);
 
       const summary = document.createElement("p");
-      summary.className = "card-summary";
+      summary.className = "exhibit-summary";
       summary.textContent = m.summary;
 
-      const chips = document.createElement("div");
-      chips.className = "card-chips";
-      chips.appendChild(
-        createCardChip(m.network.length === 0 ? t.badgeOffline : t.badgeNetwork(m.network), false)
-      );
-      chips.appendChild(
-        createCardChip(m.requires.includes("pillow") ? t.badgePillow : t.badgeZeroDep, false)
-      );
-      chips.appendChild(createCardChip(formatRefresh(m.refreshMinutes, t), false));
+      const bottomRow = document.createElement("div");
+      bottomRow.className = "exhibit-bottom-row";
+
+      const meta = document.createElement("p");
+      meta.className = "exhibit-meta";
+      const metaItems = [
+        m.author,
+        m.network.length === 0 ? t.badgeOffline : t.badgeNetwork(m.network),
+        m.requires.includes("pillow") ? t.badgePillow : t.badgeZeroDep,
+        formatRefresh(m.refreshMinutes, t),
+      ];
+      meta.textContent = metaItems.join(" · ");
       if (entry.advisories.length > 0) {
-        chips.appendChild(createCardChip(t.badgeAdvisory(entry.advisories.length), true));
+        const sep = document.createTextNode(" · ");
+        const adv = document.createElement("span");
+        adv.className = "exhibit-meta-advisory";
+        adv.textContent = t.badgeAdvisory(entry.advisories.length);
+        meta.appendChild(sep);
+        meta.appendChild(adv);
       }
 
-      body.appendChild(titleRow);
-      body.appendChild(author);
-      body.appendChild(summary);
-      body.appendChild(chips);
+      bottomRow.appendChild(meta);
 
-      const footer = document.createElement("div");
-      footer.className = "card-footer";
-
-      const idLabel = document.createElement("span");
-      idLabel.className = "card-id";
-      idLabel.textContent = m.id;
-
-      footer.appendChild(idLabel);
       if (cmds.preview) {
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
-        copyBtn.className = "copy-btn card-copy-btn";
-        copyBtn.textContent = t.copyPreview;
+        copyBtn.className = "copy-btn copy-btn-subtle exhibit-copy-btn";
+        copyBtn.setAttribute("aria-label", t.copyPreviewFor(m.name));
+        copyBtn.appendChild(createCopyIconWrap());
+        const copyLabel = document.createElement("span");
+        copyLabel.className = "copy-btn-label";
+        copyLabel.textContent = t.copyPreview;
+        copyBtn.appendChild(copyLabel);
         copyBtn.addEventListener("click", (event) => {
           event.stopPropagation();
           handleCopy(cmds.preview, copyBtn, "copyPreview");
         });
-        footer.appendChild(copyBtn);
+        bottomRow.appendChild(copyBtn);
       }
 
-      card.appendChild(frame);
-      card.appendChild(body);
-      card.appendChild(footer);
-      fragment.appendChild(card);
+      body.appendChild(topRow);
+      body.appendChild(summary);
+      body.appendChild(bottomRow);
+
+      exhibit.appendChild(mat);
+      exhibit.appendChild(body);
+      fragment.appendChild(exhibit);
+
+      galleryExhibits.set(m.id, { exhibit, titleBtn, status, version: m.version });
     }
 
     els.galleryGrid.appendChild(fragment);
@@ -928,53 +1230,72 @@
     els.statusBanner.hidden = false;
   }
 
-  function openModal(trigger) {
-    lastModalTrigger = trigger || document.activeElement;
-    els.modalBackdrop.hidden = false;
-    document.body.classList.add("modal-open");
-    els.closeSubmitModal.focus();
-  }
-
-  function closeModal() {
-    if (els.modalBackdrop.hidden) return;
-    els.modalBackdrop.hidden = true;
-    document.body.classList.remove("modal-open");
-    if (lastModalTrigger && typeof lastModalTrigger.focus === "function") {
-      lastModalTrigger.focus();
-    }
-    lastModalTrigger = null;
-  }
-
-  function trapModalFocus(event) {
-    if (event.key !== "Tab" || els.modalBackdrop.hidden) return;
-    const focusables = els.modalDialog.querySelectorAll(
-      'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    );
-    if (!focusables.length) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
   function setLanguage(lang) {
     if (lang !== "en" && lang !== "zh") return;
     state.lang = lang;
     persistLang(lang);
+    resetAllCopyButtons();
     applyStaticTranslations();
+    renderScaleState();
     renderStage({ animate: false });
-    renderTagRail();
+    syncTagRail();
     renderGallery();
   }
 
+  function setCommandTab(tab, focusButton) {
+    if (!CMD_TABS.includes(tab)) return;
+    state.cmdTab = tab;
+    const entry = getSelectedEntry();
+    if (entry) {
+      renderCommandDeck(entry);
+    }
+    if (focusButton) {
+      getCmdTabButton(tab).focus();
+    }
+  }
+
+  function handleCmdTabKeydown(event) {
+    const idx = CMD_TABS.indexOf(state.cmdTab);
+    if (idx < 0) return;
+    let nextIdx = null;
+    if (event.key === "ArrowRight") {
+      nextIdx = (idx + 1) % CMD_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + CMD_TABS.length) % CMD_TABS.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = CMD_TABS.length - 1;
+    }
+    if (nextIdx !== null) {
+      event.preventDefault();
+      setCommandTab(CMD_TABS[nextIdx], true);
+    }
+  }
+
   function bindEvents() {
+    window.addEventListener("scroll", updateHeaderScrollState, { passive: true });
+    updateHeaderScrollState();
+
+    window.addEventListener("hashchange", () => {
+      const requestedId = readAppIdFromUrl();
+      if (!requestedId) return;
+      const match = state.apps.find((item) => item.manifest.id === requestedId);
+      if (match && match.manifest.id !== state.selectedId) {
+        selectApp(match.manifest.id, {
+          scrollToStage: false,
+          focusStageTitle: false,
+          scrollTab: true,
+          updateHash: false,
+        });
+      }
+    });
+
     els.langEn.addEventListener("click", () => setLanguage("en"));
     els.langZh.addEventListener("click", () => setLanguage("zh"));
+
+    els.stagePrevBtn.addEventListener("click", () => stepStage(-1));
+    els.stageNextBtn.addEventListener("click", () => stepStage(1));
 
     els.scaleFit.addEventListener("click", () => {
       state.scaleMode = "fit";
@@ -986,22 +1307,16 @@
       renderScaleState();
     });
 
-    els.copyPreviewCmd.addEventListener("click", () => {
-      const entry = getSelectedEntry();
-      const cmd = entry ? buildCommands(entry).preview : null;
-      if (cmd) handleCopy(cmd, els.copyPreviewCmd, "copy");
-    });
+    els.cmdTabPreview.addEventListener("click", () => setCommandTab("preview", false));
+    els.cmdTabInstall.addEventListener("click", () => setCommandTab("install", false));
+    els.cmdTabSim.addEventListener("click", () => setCommandTab("sim", false));
+    els.cmdTablist.addEventListener("keydown", handleCmdTabKeydown);
 
-    els.copyInstallCmd.addEventListener("click", () => {
+    els.copyActiveCmd.addEventListener("click", () => {
       const entry = getSelectedEntry();
-      const cmd = entry ? buildCommands(entry).install : null;
-      if (cmd) handleCopy(cmd, els.copyInstallCmd, "copy");
-    });
-
-    els.copySimCmd.addEventListener("click", () => {
-      const entry = getSelectedEntry();
-      const cmd = entry ? buildCommands(entry).sim : null;
-      if (cmd) handleCopy(cmd, els.copySimCmd, "copy");
+      const cmds = entry ? buildCommands(entry) : null;
+      const text = cmds ? cmds[state.cmdTab] : null;
+      if (text) handleCopy(text, els.copyActiveCmd, "copy");
     });
 
     els.copyShaBtn.addEventListener("click", () => {
@@ -1011,9 +1326,9 @@
       }
     });
 
-    const modalCopyButtons = els.modalDialog.querySelectorAll("[data-copy-target]");
-    for (let i = 0; i < modalCopyButtons.length; i += 1) {
-      const btn = modalCopyButtons[i];
+    const staticCopyButtons = document.querySelectorAll("[data-copy-target]");
+    for (let i = 0; i < staticCopyButtons.length; i += 1) {
+      const btn = staticCopyButtons[i];
       btn.addEventListener("click", () => {
         const targetId = btn.getAttribute("data-copy-target");
         const targetEl = targetId ? document.getElementById(targetId) : null;
@@ -1035,13 +1350,13 @@
       renderGallery();
     });
 
-    els.toggleOffline.addEventListener("click", () => {
-      state.offlineOnly = !state.offlineOnly;
+    els.toggleOffline.addEventListener("change", () => {
+      state.offlineOnly = els.toggleOffline.checked;
       renderGallery();
     });
 
-    els.toggleZeroDep.addEventListener("click", () => {
-      state.zeroDepOnly = !state.zeroDepOnly;
+    els.toggleZeroDep.addEventListener("change", () => {
+      state.zeroDepOnly = els.toggleZeroDep.checked;
       renderGallery();
     });
 
@@ -1051,27 +1366,9 @@
       state.offlineOnly = false;
       state.zeroDepOnly = false;
       els.searchInput.value = "";
-      renderTagRail();
+      syncTagRail();
       renderGallery();
-    });
-
-    els.openSubmitModal.addEventListener("click", () => openModal(els.openSubmitModal));
-    els.closeSubmitModal.addEventListener("click", closeModal);
-    els.dismissSubmitModal.addEventListener("click", closeModal);
-
-    els.modalBackdrop.addEventListener("click", (event) => {
-      if (event.target === els.modalBackdrop) {
-        closeModal();
-      }
-    });
-
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !els.modalBackdrop.hidden) {
-        event.preventDefault();
-        closeModal();
-        return;
-      }
-      trapModalFocus(event);
+      els.searchInput.focus();
     });
   }
 
@@ -1083,6 +1380,7 @@
     const payload = await loadCatalogPayload();
     if (!payload) {
       els.stageSection.hidden = true;
+      els.gallerySection.hidden = true;
       showStatusBanner("catalogMissing");
       return;
     }
@@ -1092,20 +1390,21 @@
 
     if (state.apps.length === 0) {
       els.stageSection.hidden = true;
+      els.gallerySection.hidden = true;
       showStatusBanner("catalogEmpty");
-      renderTagRail();
-      renderGallery();
       return;
     }
 
-    const requestedId = readInitialAppIdFromUrl();
+    els.gallerySection.hidden = false;
+    const requestedId = readAppIdFromUrl();
     const initial =
       (requestedId && state.apps.find((item) => item.manifest.id === requestedId)) ||
       state.apps[0];
     state.selectedId = initial.manifest.id;
 
+    buildStageTabs();
+    buildTagRail();
     renderStage({ animate: false });
-    renderTagRail();
     renderGallery();
   }
 
