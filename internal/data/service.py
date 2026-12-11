@@ -68,6 +68,11 @@ class DataSyncService:
         """Non-blocking wakeup of the background poller."""
         self._wake_event.set()
 
+    def set_city(self, city: str) -> AppState:
+        """Update the configured weather city on the data source and sync immediately."""
+        self.source.set_city(city)
+        return self.sync_once()
+
     def current(self) -> AppState:
         """Lock-protected non-blocking read of the latest known state."""
         with self._lock:

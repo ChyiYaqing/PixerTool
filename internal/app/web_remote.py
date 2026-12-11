@@ -36,10 +36,12 @@ _REMOTE_HTML = """<!doctype html>
   header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #111; padding-bottom: 10px; margin-bottom: 14px; }
   h1 { font-size: 1.25rem; margin: 0; letter-spacing: 0.04em; }
   #meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; color: #444; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center; }
   button { border: 2px solid #111; background: #fff; color: #111; padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 0.9rem; }
   button:hover { background: #e8e8e4; }
   button.active { background: #111; color: #fff; }
+  .city-form { display: inline-flex; gap: 6px; margin-left: auto; }
+  .city-form input { border: 2px solid #111; background: #fff; color: #111; padding: 7px 10px; font-size: 0.9rem; width: 170px; }
   .frame-wrap { border: 2px solid #111; background: #fff; box-shadow: 4px 4px 0 #ccc; }
   img { display: block; width: 100%; height: auto; image-rendering: crisp-edges; }
   #err { color: #900; font-weight: 600; margin-top: 8px; min-height: 1.2em; }
@@ -56,6 +58,10 @@ _REMOTE_HTML = """<!doctype html>
   <button onclick="sendAction('refresh')">Full Refresh</button>
   <button onclick="sendAction('sync')">Sync Now</button>
   <span id="tabs"></span>
+  <form class="city-form" onsubmit="event.preventDefault(); setCity();">
+    <input id="cityInput" type="text" maxlength="80" placeholder="Weather city (e.g. Hangzhou)" aria-label="Weather city">
+    <button type="submit">Set City</button>
+  </form>
 </div>
 <div class="frame-wrap">
   <img id="preview" src="/frame.png" alt="Pixer live framebuffer preview">
@@ -68,13 +74,18 @@ async function refreshStatus() {
     const res = await fetch('/api/status', { cache: 'no-store' });
     const s = await res.json();
     const bat = s.battery_pct === null ? '--' : s.battery_pct + '%';
+    const city = s.city ? ' | City ' + s.city : '';
     const stale = s.stale ? ' [STALE]' : '';
     document.getElementById('meta').textContent =
-      `Page ${s.page_index + 1}/${s.pages.length} (${s.page_id}) | ${s.time_hm} | Partial ${s.partial_count}/${s.full_refresh_every} | Rev #${s.revision} | Bat ${bat}${stale}`;
+      `Page ${s.page_index + 1}/${s.pages.length} (${s.page_id}) | ${s.time_hm} | Partial ${s.partial_count}/${s.full_refresh_every} | Rev #${s.revision} | Bat ${bat}${city}${stale}`;
+    const cityInput = document.getElementById('cityInput');
+    if (s.city && document.activeElement !== cityInput && !cityInput.dataset.dirty) {
+      cityInput.value = s.city;
+    }
     document.getElementById('err').textContent = s.last_error ? ('Flush error: ' + s.last_error) : '';
     const tabs = document.getElementById('tabs');
     tabs.innerHTML = s.pages.map(p =>
-      `<button class="${p.index === s.page_index ? 'active' : ''}" onclick="sendAction('goto', ${p.index})">${p.index + 1}. ${p.title}</button>`
+      `<button class="${p.index === s.page_index ? 'active' : ''}" onclick="sendAction('goto', { page: ${p.index} })">${p.index + 1}. ${p.title}</button>`
     ).join(' ');
     if (s.has_frame && s.flush_count !== lastFlushCount) {
       lastFlushCount = s.flush_count;
@@ -84,15 +95,29 @@ async function refreshStatus() {
     document.getElementById('err').textContent = 'Disconnected from Pixer app';
   }
 }
-async function sendAction(action, page) {
-  const body = page === undefined ? { action } : { action, page };
-  await fetch('/api/action', {
+async function sendAction(action, extra) {
+  const body = extra ? Object.assign({ action }, extra) : { action };
+  const res = await fetch('/api/action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  setTimeout(refreshStatus, 120);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    document.getElementById('err').textContent = err.error || ('Request failed: ' + res.status);
+  }
+  setTimeout(refreshStatus, 180);
 }
+async function setCity() {
+  const input = document.getElementById('cityInput');
+  const city = input.value.trim();
+  if (!city) return;
+  delete input.dataset.dirty;
+  await sendAction('set_city', { city });
+}
+document.getElementById('cityInput').addEventListener('input', (e) => {
+  e.target.dataset.dirty = '1';
+});
 refreshStatus();
 setInterval(refreshStatus, 1500);
 </script>
@@ -187,6 +212,18 @@ def _make_handler(controller: AppController) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.ACCEPTED, {"accepted": "goto", "page": page})
+                return
+            if action == "set_city":
+                city = body.get("city")
+                if not isinstance(city, str) or not city.strip() or len(city.strip()) > 80:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "city must be a non-empty string (<= 80 chars)"},
+                    )
+                    return
+                cleaned = city.strip()
+                controller.post_set_city(cleaned)
+                self._send_json(HTTPStatus.ACCEPTED, {"accepted": "set_city", "city": cleaned})
                 return
 
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"unknown action: {action!r}"})

@@ -27,6 +27,7 @@ __all__ = [
 _EVENT_KEY = "key"
 _EVENT_DATA = "data"
 _EVENT_GOTO = "goto"
+_EVENT_CITY = "city"
 _EVENT_WAKE = "wake"
 
 
@@ -146,6 +147,13 @@ class AppController:
             last_flush = self._history[-1] if self._history else None
             state = self._last_state
             system = getattr(state, "system", None)
+            weather = getattr(state, "weather", None)
+            source = getattr(self._data_sync, "source", None)
+            city = (
+                getattr(weather, "location", "")
+                if weather is not None
+                else (getattr(source, "city", None) or "")
+            )
             return {
                 "page_index": self._current_page_index,
                 "page_id": page.spec.page_id,
@@ -162,6 +170,7 @@ class AppController:
                 "last_error": self._last_error,
                 "revision": getattr(state, "revision", 0) if state is not None else 0,
                 "time_hm": getattr(state, "time_hm", "--:--") if state is not None else "--:--",
+                "city": city,
                 "stale": bool(getattr(system, "stale", False)) if system is not None else False,
                 "battery_pct": getattr(system, "battery_pct", None) if system is not None else None,
                 "has_frame": self._last_frame is not None,
@@ -254,6 +263,13 @@ class AppController:
             state = self._last_state if self._last_state is not None else self._data_sync.current()
             return self._flush_full_locked(state)
 
+    def handle_set_city(self, city: str) -> Optional[FlushResult]:
+        """Update the weather city on the data source, sync immediately, and refresh."""
+        if not isinstance(city, str) or not city.strip():
+            raise ValueError("city must be a non-empty string")
+        fresh = self._data_sync.set_city(city.strip())
+        return self.handle_data_update(fresh)
+
     def handle_key(self, event: KeyEvent) -> Optional[FlushResult]:
         """Process a logical key event synchronously under the controller lock."""
         if not isinstance(event, KeyEvent):
@@ -293,6 +309,12 @@ class AppController:
             raise IndexError(f"page index {index} out of range (0..{len(self._pages) - 1})")
         self._events.put((_EVENT_GOTO, index))
 
+    def post_set_city(self, city: str) -> None:
+        """Enqueue a weather city update from any thread without blocking."""
+        if not isinstance(city, str) or not city.strip():
+            raise ValueError("city must be a non-empty string")
+        self._events.put((_EVENT_CITY, city.strip()))
+
     def post_data_update(self, state: AppState) -> None:
         """Enqueue an async data-update snapshot from any thread without blocking."""
         self._events.put((_EVENT_DATA, state))
@@ -312,10 +334,12 @@ class AppController:
                 return self.handle_key(payload)
             if kind == _EVENT_GOTO:
                 return self.handle_goto_page(payload)
+            if kind == _EVENT_CITY:
+                return self.handle_set_city(payload)
             if kind == _EVENT_DATA:
                 return self.handle_data_update(payload)
             return None
-        except PixerError as exc:
+        except (PixerError, NotImplementedError) as exc:
             if not self._resilient_flushes:
                 raise
             with self._lock:

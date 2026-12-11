@@ -502,9 +502,29 @@ class TestCliAndEndToEndSim(unittest.TestCase):
         self.assertEqual(hw_renderer.full_waveform, "2")
         self.assertEqual(hw_renderer.partial_waveform, "3")
 
-        local_args = parser.parse_args(["--host", "192.168.1.50", "--local-data"])
+        local_args = parser.parse_args(
+            ["--host", "192.168.1.50", "--local-data", "--city", "Hangzhou"]
+        )
         local_src = pixer_app._create_data_source(local_args, renderer=hw_renderer)
         self.assertIsInstance(local_src, LocalSystemDataSource)
+        assert isinstance(local_src, LocalSystemDataSource)
+        self.assertEqual(local_src.city, "Hangzhou")
+        self.assertIsNotNone(local_src._weather_provider)
+
+        offline_local_args = parser.parse_args(
+            ["--sim", "--local-data", "--city", "Shanghai", "--no-live-weather"]
+        )
+        offline_local_src = pixer_app._create_data_source(offline_local_args)
+        self.assertIsInstance(offline_local_src, LocalSystemDataSource)
+        assert isinstance(offline_local_src, LocalSystemDataSource)
+        self.assertEqual(offline_local_src.city, "Shanghai")
+        self.assertIsNone(offline_local_src._weather_provider)
+
+        sim_city_args = parser.parse_args(["--sim", "--city", "Tokyo"])
+        sim_city_src = pixer_app._create_data_source(sim_city_args)
+        self.assertIsInstance(sim_city_src, MockDataSource)
+        assert isinstance(sim_city_src, MockDataSource)
+        self.assertEqual(sim_city_src.city, "Tokyo")
 
         with mock.patch.object(pixer_app, "discover_pixer", return_value=["10.1.7.88"]) as disc:
             disc_args = parser.parse_args(["--discover", "--network", "10.1.7.0/24"])
@@ -657,6 +677,25 @@ class TestInteractiveAndResilienceExtensions(unittest.TestCase):
         self.assertTrue(ctrl.is_stopping)
         ctrl.stop()
 
+    def test_handle_set_city_triggers_partial_weather_update(self) -> None:
+        renderer = _RecordingRenderer()
+        pages = create_pages()
+        source = MockDataSource(city="Hangzhou")
+        data_sync = DataSyncService(source=source, cache=self.cache, poll_interval=60.0)
+        ctrl = AppController(renderer=renderer, pages=pages, data_sync=data_sync)
+        ctrl.start()
+        ctrl.handle_goto_page(2)  # StatusPage (Weather Conditions + System Telemetry)
+        self.assertEqual(ctrl.snapshot()["city"], "Hangzhou")
+
+        res = ctrl.handle_set_city("Tokyo")
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res.mode, "partial")
+        self.assertEqual(ctrl.snapshot()["city"], "Tokyo")
+        with self.assertRaises(ValueError):
+            ctrl.handle_set_city("  ")
+        ctrl.stop()
+
     def test_web_remote_server_endpoints_and_actions(self) -> None:
         renderer = _RecordingRenderer()
         pages = create_pages()
@@ -705,6 +744,32 @@ class TestInteractiveAndResilienceExtensions(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(status["page_id"], "status")
                 self.assertEqual(status["revision"], 1)
+                self.assertEqual(status["city"], "San Francisco")
+
+                conn.request(
+                    "POST",
+                    "/api/action",
+                    body=json.dumps({"action": "set_city", "city": "Hangzhou"}),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 202)
+
+                deadline = time.monotonic() + 2.0
+                while ctrl.snapshot()["city"] != "Hangzhou" and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(ctrl.snapshot()["city"], "Hangzhou")
+
+                conn.request(
+                    "POST",
+                    "/api/action",
+                    body=json.dumps({"action": "set_city", "city": "   "}),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 400)
 
                 conn.request(
                     "POST",

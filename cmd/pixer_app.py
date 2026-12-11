@@ -28,6 +28,7 @@ from internal.data import (
     HttpJsonDataSource,
     LocalSystemDataSource,
     MockDataSource,
+    OpenMeteoWeatherProvider,
 )
 from internal.ui.pages import create_pages
 from pixer import CLEAN, FAST, FIRMWARE, WAVEFORMS, discover as discover_pixer
@@ -130,6 +131,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional local JSON file supplying headline, todos, and weather for --local-data.",
     )
     parser.add_argument(
+        "--city",
+        default=None,
+        help="City name for weather conditions (e.g. Hangzhou, Shanghai, Tokyo, San Francisco).",
+    )
+    parser.add_argument(
+        "--live-weather",
+        action="store_true",
+        help="Fetch live Open-Meteo weather conditions for --city (auto-enabled with --local-data).",
+    )
+    parser.add_argument(
+        "--no-live-weather",
+        action="store_true",
+        help="Disable live Open-Meteo network weather lookups and stay strictly offline.",
+    )
+    parser.add_argument(
         "--cache-path",
         default=None,
         help="Optional local JSON cache path for FileStateCache.",
@@ -209,15 +225,24 @@ def _create_data_source(
     args: argparse.Namespace,
     renderer: Optional[DisplayRenderer] = None,
 ) -> DataSource:
-    if getattr(args, "local_data", False):
+    city = getattr(args, "city", None)
+    live_weather = bool(getattr(args, "live_weather", False))
+    no_live_weather = bool(getattr(args, "no_live_weather", False))
+
+    if getattr(args, "local_data", False) or (live_weather and not no_live_weather):
         status_provider = renderer.status if isinstance(renderer, PixerRenderer) else None
+        weather_provider = None if no_live_weather else OpenMeteoWeatherProvider()
         return LocalSystemDataSource(
             firmware_label=args.firmware,
             status_provider=status_provider,
+            weather_provider=weather_provider,
             overlay_path=getattr(args, "overlay_json", None),
+            city=city,
         )
     if args.data_url and not args.sim:
         return HttpJsonDataSource(args.data_url)
+    if city:
+        return MockDataSource(city=city)
     return MockDataSource()
 
 
@@ -252,11 +277,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         renderer = _create_renderer(args)
+        source = _create_data_source(args, renderer=renderer)
     except (PixerError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    source = _create_data_source(args, renderer=renderer)
     pages = create_pages()
 
     temp_dir: Optional[tempfile.TemporaryDirectory] = None
