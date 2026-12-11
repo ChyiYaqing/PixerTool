@@ -1,0 +1,77 @@
+name: Hub Check
+
+on:
+  pull_request:
+    paths:
+      - "hub/**"
+      - "pixer/__init__.py"
+      - "pixer/render.py"
+      - "pixer/hal.py"
+      - "pixer/draw.py"
+      - "pixer/hub.py"
+      - "pixer_upload.py"
+      - "pixer_firmware.py"
+      - "tests/test_hub.py"
+      - ".github/workflows/hub-check.yml"
+      - ".github/workflows/hub-pages.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    runs-on: ubuntu-latest
+    container: python:${{ matrix.python }}-slim
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Reject symlinks under hub/apps
+        run: |
+          if [ -n "$(find hub/apps -type l)" ]; then
+            echo "Symlinks are forbidden under hub/apps:"
+            find hub/apps -type l
+            exit 1
+          fi
+      - name: Run hub unit tests (zero-dependency)
+        run: python -m unittest tests/test_hub.py
+      - name: Validate zero-dependency apps without Pillow
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          apps_root = Path("hub/apps")
+          zero_dep = []
+          for app_dir in sorted(p for p in apps_root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+              manifest = json.loads((app_dir / "pixer-app.json").read_text(encoding="utf-8"))
+              if not manifest.get("requires"):
+                  zero_dep.append(app_dir)
+
+          for app_dir in zero_dep:
+              print(f"Checking zero-dependency app: {app_dir}")
+              res = subprocess.run([sys.executable, "-m", "pixer.hub", "check", str(app_dir)], check=False)
+              if res.returncode != 0:
+                  sys.exit(res.returncode)
+
+          print(f"Verified {len(zero_dep)} zero-dependency app(s) without Pillow.")
+          PY
+      - name: Install Pillow for gallery-parity checks
+        run: python -m pip install --no-cache-dir "Pillow>=10.1"
+      - name: Validate all hub apps (Pillow + dual-render determinism)
+        run: python -m pixer.hub check hub/apps --all
+      - name: Run hub unit tests (with Pillow)
+        run: python -m unittest tests/test_hub.py
+      - name: Validate staged Pages catalog build
+        run: |
+          rm -rf /tmp/hub-site-check /tmp/hub-untrusted-previews
+          python -m pixer.hub build --stage pack --apps-dir hub/apps --out-dir /tmp/hub-site-check --repo-url "https://github.com/${{ github.repository }}"
+          python -m pixer.hub build --stage render --apps-dir hub/apps --out-dir /tmp/hub-site-check
+          mv /tmp/hub-site-check/previews /tmp/hub-untrusted-previews
+          python -m pixer.hub build --stage assemble --apps-dir hub/apps --out-dir /tmp/hub-site-check --previews-dir /tmp/hub-untrusted-previews --template-dir hub/template --repo-url "https://github.com/${{ github.repository }}"

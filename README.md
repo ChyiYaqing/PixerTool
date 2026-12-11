@@ -23,6 +23,7 @@ python3 pixer_upload.py photo.jpg
 - [Flash-free and partial updates](#flash-free-and-partial-updates)
 - [Python SDK](#python-sdk)
 - [AI agent integration (MCP server)](#ai-agent-integration-mcp-server)
+- [Pixer Community Hub](#pixer-community-hub)
 - [Phone web uploader and dashboard app](#phone-web-uploader-and-dashboard-app)
 - [Examples and scheduled cards](#examples-and-scheduled-cards)
 - [Repository layout](#repository-layout)
@@ -315,6 +316,39 @@ HTTP mode serves `GET /health` and `POST /mcp` (non-`POST` methods on `/mcp` ret
 - **Resources (3)**: `pixer://device/info` (`application/json`), `pixer://device/capabilities` (`application/json`), and `pixer://screen/current` (`image/png`).
 - **Prompts (3)**: `pixer_briefing`, `pixer_notification`, and `pixer_display_note`.
 
+## Pixer Community Hub
+
+`pixer.hub` (`pixer-hub` or `python3 -m pixer.hub`) is a zero-backend, Git-native community registry and static gallery where makers build apps on the `pixer` SDK and share them with other Pixer frame owners.
+
+### Browse, preview safely, install, and run
+
+```bash
+# List and inspect community apps
+python3 -m pixer.hub list
+python3 -m pixer.hub info pixel-garden
+
+# Zero-code-execution preview: fetches only the CI-rendered PNG and verifies its SHA-256
+python3 -m pixer.hub preview pixel-garden -o preview.png
+python3 -m pixer.hub preview pixel-garden --host 10.1.7.102 --firmware partial
+
+# Download, verify ZIP + per-file SHA-256 hashes, and run (prompts for hash-locked consent on first run)
+python3 -m pixer.hub install pixel-garden
+python3 -m pixer.hub run pixel-garden --sim-dir ./sim_output
+python3 -m pixer.hub run pixel-garden --host 10.1.7.102 --firmware partial
+```
+
+Community apps implement a pure `render(ctx)` function returning a `RenderResult` or 4-bit frame; they never receive a `Pixer` object or frame address. Before every execution, `pixer-hub run` re-verifies per-file SHA-256 integrity of the installed bundle, applies any `--set key=value` overrides, runs the app in an isolated Python (`-I`) subprocess with scrubbed environment variables, verifies the returned `1,314,144`-byte frame, and uploads it via `Pixer.show()` or `SimRenderer`. Trust approvals are locked to `(id, zip_sha256)` in `~/.config/pixer/hub/trust.json`; pass `--trust-sha256 <sha256>` (or generate a line with `pixer-hub cron <id>`) for unattended cron runs.
+
+### Build and share your own app
+
+```bash
+python3 -m pixer.hub new my-app --author your-github-handle
+python3 -m pixer.hub check hub/apps/my-app --out-png /tmp/my-app.png
+python3 -m pixer.hub build --apps-dir hub/apps --out-dir hub/site --template-dir hub/template
+```
+
+Open a pull request adding `hub/apps/<id>/` (see [hub/CONTRIBUTING.md](hub/CONTRIBUTING.md)). `.github/workflows/hub-check.yml` validates manifests, blocks symlinks and unsafe paths, runs AST advisory scans, verifies zero-dependency apps without Pillow, and enforces deterministic dual-render offline previews on Python 3.9 and 3.13; `.github/workflows/hub-pages.yml` builds the static gallery (`hub/site/`) in privilege-separated stages (`pack`, zero-permission `render-previews`, `assemble`, and `deploy`) and publishes it to GitHub Pages on push to `main`.
+
 ## Phone web uploader and dashboard app
 
 ### Phone photo page (`pixer_web.py`)
@@ -389,7 +423,9 @@ PixerTool/
 │   ├── render.py           # Structured Text/Card/Dashboard layout renderers (Pillow + zero-dep bitmap)
 │   ├── draw.py             # Optional Pillow canvas, CJK font lookup, wrap, and clip helpers
 │   ├── hal.py              # DisplayRenderer HAL, PixerRenderer, SimRenderer, frame_to_png
-│   └── mcp.py              # Zero-dependency MCP server (stdio & HTTP) and pixer-mcp CLI
+│   ├── mcp.py              # Zero-dependency MCP server (stdio & HTTP) and pixer-mcp CLI
+│   └── hub.py              # Pixer Community Hub registry engine, safe installer, and pixer-hub CLI
+├── hub/                    # Community app registry (hub/apps/), static gallery template, contributor guide
 ├── pixer_upload.py         # Standalone CLI uploader, encoder, LAN discovery, Wi-Fi provisioning
 ├── pixer_firmware.py       # Stock MCU firmware patcher and slot installer/restorer
 ├── pixer_web.py            # LAN phone photo upload server and /shown.png viewer

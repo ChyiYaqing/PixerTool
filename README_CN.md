@@ -23,6 +23,7 @@ python3 pixer_upload.py photo.jpg
 - [不闪屏与局部刷新](#不闪屏与局部刷新)
 - [Python SDK](#python-sdk)
 - [AI Agent 接入（MCP Server）](#ai-agent-接入mcp-server)
+- [Pixer 社区应用中心（Pixer Hub）](#pixer-社区应用中心pixer-hub)
 - [手机传图网页与交互式看板应用](#手机传图网页与交互式看板应用)
 - [实时演示与常开定时卡片](#实时演示与常开定时卡片)
 - [仓库结构](#仓库结构)
@@ -315,6 +316,39 @@ HTTP 模式暴露 `GET /health` 与 `POST /mcp`（配置令牌时先执行 Beare
 - **Resources（3）**：`pixer://device/info`（`application/json`）、`pixer://device/capabilities`（`application/json`）、`pixer://screen/current`（`image/png`）。
 - **Prompts（3）**：`pixer_briefing`、`pixer_notification`、`pixer_display_note`。
 
+## Pixer 社区应用中心（Pixer Hub）
+
+`pixer.hub`（`pixer-hub` 或 `python3 -m pixer.hub`）是一套零后端、Git 原生的社区应用注册表与静态画廊：开发者可以基于 `pixer` SDK 构建应用并通过 PR 分享，其他相框用户可以直接浏览、零代码执行预览、哈希校验下载并运行。
+
+### 浏览、安全预览、安装与运行
+
+```bash
+# 查看社区应用列表与详情
+python3 -m pixer.hub list
+python3 -m pixer.hub info pixel-garden
+
+# 零代码执行预览：仅下载 CI 预渲染 PNG 并校验 SHA-256
+python3 -m pixer.hub preview pixel-garden -o preview.png
+python3 -m pixer.hub preview pixel-garden --host 10.1.7.102 --firmware partial
+
+# 下载、校验 ZIP 与单文件 SHA-256 并运行（首次运行提示按哈希锁定授权）
+python3 -m pixer.hub install pixel-garden
+python3 -m pixer.hub run pixel-garden --sim-dir ./sim_output
+python3 -m pixer.hub run pixel-garden --host 10.1.7.102 --firmware partial
+```
+
+社区应用只需实现纯函数 `render(ctx)` 并返回 `RenderResult` 或 4-bit 帧数据，无法直接访问 `Pixer` 对象或相框地址。每次执行前，`pixer-hub run` 会重新校验已安装目录内全部文件的 SHA-256 完整性并应用 `--set key=value` 配置覆盖，在隔离的 Python（`-I`）子进程中运行应用并清理环境变量，校验输出的 `1,314,144` 字节画面后再统一交由 `Pixer.show()` 或 `SimRenderer` 输出。信任授权按 `(id, zip_sha256)` 持久化在 `~/.config/pixer/hub/trust.json`；定时任务可传入 `--trust-sha256 <sha256>` 或用 `pixer-hub cron <id>` 生成 crontab 行。
+
+### 创建并投稿你的应用
+
+```bash
+python3 -m pixer.hub new my-app --author your-github-handle
+python3 -m pixer.hub check hub/apps/my-app --out-png /tmp/my-app.png
+python3 -m pixer.hub build --apps-dir hub/apps --out-dir hub/site --template-dir hub/template
+```
+
+将应用目录 `hub/apps/<id>/` 通过 Pull Request 提交即可（详见 [hub/CONTRIBUTING.md](hub/CONTRIBUTING.md)）。`.github/workflows/hub-check.yml` 会在 Python 3.9 与 3.13 下校验清单、拦截软链与危险路径、执行 AST 风险提示扫描、在无 Pillow 环境下验证零依赖应用，并通过双次渲染比对确保离线预览完全确定；合入 `main` 后，`.github/workflows/hub-pages.yml` 按权限隔离阶段（`pack`、零权限 `render-previews`、`assemble`、`deploy`）构建并将静态画廊（`hub/site/`）发布到 GitHub Pages。
+
 ## 手机传图网页与交互式看板应用
 
 ### 手机传图网页（`pixer_web.py`）
@@ -389,7 +423,9 @@ PixerTool/
 │   ├── render.py           # 文本/卡片/看板结构化渲染器（Pillow + 零依赖点阵双后端）
 │   ├── draw.py             # 可选 Pillow 画布、中文字体查找、wrap 与 clip 工具
 │   ├── hal.py              # DisplayRenderer HAL、PixerRenderer、SimRenderer、frame_to_png
-│   └── mcp.py              # 零依赖 MCP Server（stdio / HTTP）与 pixer-mcp CLI
+│   ├── mcp.py              # 零依赖 MCP Server（stdio / HTTP）与 pixer-mcp CLI
+│   └── hub.py              # Pixer 社区应用中心核心引擎、安全安装器与 pixer-hub CLI
+├── hub/                    # 社区应用目录（hub/apps/）、静态画廊模板与投稿指南
 ├── pixer_upload.py         # 独立命令行上传器、编码器、局域网发现与配网工具
 ├── pixer_firmware.py       # 原厂 MCU 固件补丁器与槽位安装/还原工具
 ├── pixer_web.py            # 局域网手机传图网页与 /shown.png 预览服务
