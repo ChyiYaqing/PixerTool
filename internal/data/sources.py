@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import abc
 import json
+import os
+import re
+import subprocess
 import threading
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Mapping, Optional, Sequence
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 from .models import (
     AppState,
@@ -172,3 +177,247 @@ class HttpJsonDataSource(DataSource):
             raw_bytes = response.read()
         payload = json.loads(raw_bytes.decode("utf-8"))
         return app_state_from_dict(payload)
+
+
+def _read_host_cpu_pct() -> float:
+    try:
+        load1 = os.getloadavg()[0]
+        cpus = max(1, os.cpu_count() or 1)
+        return round(min(100.0, max(0.0, (load1 / cpus) * 100.0)), 1)
+    except (AttributeError, OSError):
+        return 0.0
+
+
+def _read_host_mem_pct() -> float:
+    proc_mem = Path("/proc/meminfo")
+    if proc_mem.is_file():
+        try:
+            values: dict[str, int] = {}
+            for line in proc_mem.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    values[parts[0].rstrip(":")] = int(parts[1])
+            total = values.get("MemTotal", 0)
+            avail = values.get("MemAvailable", values.get("MemFree", 0))
+            if total > 0:
+                return round(min(100.0, max(0.0, ((total - avail) / total) * 100.0)), 1)
+        except OSError:
+            pass
+    try:
+        total_out = subprocess.check_output(
+            ["sysctl", "-n", "hw.memsize"], text=True, timeout=1.0, stderr=subprocess.DEVNULL
+        ).strip()
+        vm_out = subprocess.check_output(
+            ["vm_stat"], text=True, timeout=1.0, stderr=subprocess.DEVNULL
+        )
+        total_bytes = int(total_out)
+        page_match = re.search(r"page size of (\d+) bytes", vm_out)
+        page_size = int(page_match.group(1)) if page_match else 4096
+        counts: dict[str, int] = {}
+        for line in vm_out.splitlines():
+            m = re.match(r"^([^:]+):\s+(\d+)\.", line)
+            if m:
+                counts[m.group(1).strip()] = int(m.group(2))
+        used_pages = (
+            counts.get("Pages active", 0)
+            + counts.get("Pages wired down", 0)
+            + counts.get("Pages occupied by compressor", 0)
+        )
+        if total_bytes > 0 and used_pages > 0:
+            return round(min(100.0, max(0.0, (used_pages * page_size / total_bytes) * 100.0)), 1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return 0.0
+
+
+def _format_uptime(seconds: float) -> str:
+    total_min = max(0, int(seconds // 60))
+    days, rem = divmod(total_min, 24 * 60)
+    hours, mins = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d {hours:02d}h {mins:02d}m"
+    if hours > 0:
+        return f"{hours}h {mins:02d}m"
+    return f"{mins}m"
+
+
+def _read_host_uptime_str() -> str:
+    proc_up = Path("/proc/uptime")
+    if proc_up.is_file():
+        try:
+            first = proc_up.read_text(encoding="utf-8").split()[0]
+            return _format_uptime(float(first))
+        except (OSError, ValueError, IndexError):
+            pass
+    try:
+        out = subprocess.check_output(
+            ["sysctl", "-n", "kern.boottime"], text=True, timeout=1.0, stderr=subprocess.DEVNULL
+        )
+        match = re.search(r"sec\s*=\s*(\d+)", out)
+        if match:
+            boot_sec = int(match.group(1))
+            return _format_uptime(max(0.0, time.time() - boot_sec))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return "0m"
+
+
+def _parse_battery_pct(raw: object, default: int) -> int:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(0, min(100, raw))
+    if isinstance(raw, str):
+        cleaned = raw.strip().removesuffix("%").strip()
+        try:
+            return max(0, min(100, int(cleaned)))
+        except ValueError:
+            return default
+    return default
+
+
+class LocalSystemDataSource(DataSource):
+    """Live local clock, host telemetry, optional JSON overlay, and injected frame status.
+
+    Never imports hardware transport modules directly; real Pixer frame battery
+    and firmware readings are supplied through an injected ``status_provider``
+    callable (e.g., ``PixerRenderer.status``).
+    """
+
+    def __init__(
+        self,
+        *,
+        firmware_label: str = "partial",
+        status_provider: Optional[Callable[[], Mapping[str, str]]] = None,
+        overlay_path: Optional[Union[str, Path]] = None,
+        clock: Optional[Callable[[], datetime]] = None,
+        telemetry_provider: Optional[Callable[[], tuple[float, float, str]]] = None,
+        location: str = "Local",
+    ) -> None:
+        self.firmware_label = firmware_label
+        self._status_provider = status_provider
+        self._overlay_path = Path(overlay_path) if overlay_path is not None else None
+        self._clock = clock or (lambda: datetime.now().astimezone())
+        self._telemetry_provider = telemetry_provider
+        self._location = location
+        self._lock = threading.Lock()
+        self._revision = 0
+        self._last_battery = 100
+        self._last_firmware = firmware_label
+
+    def _load_overlay(self) -> dict[str, Any]:
+        if self._overlay_path is None:
+            return {}
+        try:
+            raw = json.loads(self._overlay_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def fetch(self, timeout: float = 3.0) -> AppState:
+        if timeout <= 0:
+            raise ValueError("timeout must be positive")
+        now = self._clock()
+        if self._telemetry_provider is not None:
+            cpu_pct, mem_pct, uptime_str = self._telemetry_provider()
+        else:
+            cpu_pct = _read_host_cpu_pct()
+            mem_pct = _read_host_mem_pct()
+            uptime_str = _read_host_uptime_str()
+
+        overlay = self._load_overlay()
+
+        battery_pct = self._last_battery
+        firmware = self._last_firmware
+        stale = False
+        if self._status_provider is not None:
+            try:
+                hw = self._status_provider()
+                battery_pct = _parse_battery_pct(hw.get("Battery"), battery_pct)
+                mcu = str(hw.get("MCU firmware", "")).strip()
+                firmware = f"{self.firmware_label} ({mcu})" if mcu else self.firmware_label
+            except Exception:
+                stale = True
+
+        todos: list[TodoItem] = []
+        raw_todos = overlay.get("todos")
+        if isinstance(raw_todos, list):
+            for item in raw_todos:
+                if not isinstance(item, Mapping):
+                    continue
+                title = item.get("title")
+                time_str = item.get("time_str", "--:--")
+                done = item.get("done", False)
+                tag = item.get("tag", "")
+                if isinstance(title, str) and isinstance(time_str, str) and isinstance(done, bool):
+                    todos.append(
+                        TodoItem(
+                            time_str=time_str,
+                            title=title,
+                            done=done,
+                            tag=tag if isinstance(tag, str) else "",
+                        )
+                    )
+
+        raw_weather = overlay.get("weather")
+        if isinstance(raw_weather, Mapping):
+            weather = WeatherInfo(
+                location=str(raw_weather.get("location", self._location)),
+                condition=str(raw_weather.get("condition", "Local")),
+                icon=str(raw_weather.get("icon", "sun")),
+                temp_c=float(raw_weather.get("temp_c", 0.0)),
+                high_c=float(raw_weather.get("high_c", 0.0)),
+                low_c=float(raw_weather.get("low_c", 0.0)),
+                humidity=int(raw_weather.get("humidity", 0)),
+                wind_kmh=float(raw_weather.get("wind_kmh", 0.0)),
+            )
+        else:
+            weather = WeatherInfo(
+                location=self._location,
+                condition="Local Telemetry",
+                icon="sun",
+                temp_c=0.0,
+                high_c=0.0,
+                low_c=0.0,
+                humidity=0,
+                wind_kmh=0.0,
+            )
+
+        open_count = sum(1 for item in todos if not item.done)
+        default_headline = (
+            f"{open_count} task{'s' if open_count != 1 else ''} open"
+            if todos
+            else "Live Pixer E-Ink Display"
+        )
+        headline = overlay.get("headline")
+        if not isinstance(headline, str) or not headline.strip():
+            headline = default_headline
+
+        wifi_ssid = str(overlay.get("wifi_ssid", "LAN"))
+        wifi_rssi = int(overlay.get("wifi_rssi_dbm", -55))
+
+        with self._lock:
+            self._revision += 1
+            revision = self._revision
+            self._last_battery = battery_pct
+            self._last_firmware = firmware
+
+        return AppState(
+            timestamp_iso=now.isoformat(timespec="seconds"),
+            time_hm=now.strftime("%H:%M"),
+            date_str=now.strftime("%Y-%m-%d"),
+            weekday=now.strftime("%A"),
+            headline=headline,
+            todos=tuple(todos),
+            weather=weather,
+            system=SystemStatus(
+                battery_pct=battery_pct,
+                wifi_ssid=wifi_ssid,
+                wifi_rssi_dbm=wifi_rssi,
+                cpu_pct=round(float(cpu_pct), 1),
+                mem_pct=round(float(mem_pct), 1),
+                uptime_str=str(uptime_str),
+                firmware=firmware,
+                sync_age_sec=0,
+                stale=stale,
+            ),
+            revision=revision,
+        )

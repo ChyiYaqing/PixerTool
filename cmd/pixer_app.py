@@ -3,12 +3,14 @@
 
 Wires a ``DisplayRenderer`` implementation (``SimRenderer`` for local PNG
 simulation or ``PixerRenderer`` for real hardware) into ``AppController`` via
-dependency injection alongside ``DataSyncService`` and the switchable UI pages.
+dependency injection alongside ``DataSyncService``, switchable UI pages,
+interactive terminal key controls, and an optional HTTP live remote panel.
 """
 
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -18,19 +20,21 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from internal.app import AppController, KeyEvent
+from internal.app import AppController, AppRemoteServer, KeyEvent, TerminalKeyReader
 from internal.data import (
     DataSource,
     DataSyncService,
     FileStateCache,
     HttpJsonDataSource,
+    LocalSystemDataSource,
     MockDataSource,
 )
 from internal.ui.pages import create_pages
-from pixer import FIRMWARE
-from pixer.hal import DisplayRenderer, FlushResult, PixerRenderer, SimRenderer
+from pixer import CLEAN, FAST, FIRMWARE, WAVEFORMS, discover as discover_pixer
+from pixer.hal import DisplayRenderer, FlushResult, PixerError, PixerRenderer, SimRenderer
 
 DEFAULT_HARDWARE_PORT = 6000
+_PARTIAL_WAVEFORMS = tuple(w for w in WAVEFORMS if w != CLEAN)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -54,6 +58,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pixer frame IP/hostname for real-hardware PixerRenderer.",
     )
     parser.add_argument(
+        "--discover",
+        action="store_true",
+        help="Auto-discover a Pixer frame on the local network when --host is omitted.",
+    )
+    parser.add_argument(
+        "--network",
+        default=None,
+        help="Optional IPv4 CIDR network to scan with --discover (e.g. 10.1.7.0/24).",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=DEFAULT_HARDWARE_PORT,
@@ -64,6 +78,35 @@ def build_parser() -> argparse.ArgumentParser:
         choices=FIRMWARE,
         default="partial",
         help="Target firmware mode (default: partial).",
+    )
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="Probe the Pixer frame with #TEST# during hardware initialization.",
+    )
+    parser.add_argument(
+        "--min-battery",
+        type=int,
+        default=None,
+        help="Pause hardware flushes if frame battery drops below this percentage (0-100).",
+    )
+    parser.add_argument(
+        "--full-waveform",
+        choices=WAVEFORMS,
+        default=CLEAN,
+        help=f"Hardware waveform for full refreshes (default: {CLEAN}).",
+    )
+    parser.add_argument(
+        "--partial-waveform",
+        choices=_PARTIAL_WAVEFORMS,
+        default=FAST,
+        help=f"Hardware waveform for partial refreshes (default: {FAST}).",
+    )
+    parser.add_argument(
+        "--full-refresh-after",
+        type=float,
+        default=None,
+        help="Force a full refresh once this many seconds elapsed since the last full flush.",
     )
     parser.add_argument(
         "--poll-interval",
@@ -77,6 +120,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional HTTP JSON endpoint for live data; defaults to offline MockDataSource.",
     )
     parser.add_argument(
+        "--local-data",
+        action="store_true",
+        help="Use live local clock, host telemetry, and hardware battery/firmware probe.",
+    )
+    parser.add_argument(
+        "--overlay-json",
+        default=None,
+        help="Optional local JSON file supplying headline, todos, and weather for --local-data.",
+    )
+    parser.add_argument(
         "--cache-path",
         default=None,
         help="Optional local JSON cache path for FileStateCache.",
@@ -84,7 +137,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Run the continuous background polling and event loop until interrupted.",
+        help="Run the continuous background polling and interactive event loop until interrupted.",
+    )
+    parser.add_argument(
+        "--no-keys",
+        action="store_true",
+        help="Disable interactive terminal keyboard controls in --live mode.",
+    )
+    parser.add_argument(
+        "--web-port",
+        type=int,
+        default=None,
+        help="Optional HTTP port for the interactive web remote and live PNG preview.",
+    )
+    parser.add_argument(
+        "--web-bind",
+        default="127.0.0.1",
+        help="Bind host for --web-port (default: 127.0.0.1).",
     )
     return parser
 
@@ -105,15 +174,48 @@ def _format_flush(step_label: str, page_id: str, result: Optional[FlushResult]) 
     )
 
 
+def _resolve_host(args: argparse.Namespace) -> Optional[str]:
+    if args.host:
+        return str(args.host)
+    if args.discover:
+        found = discover_pixer(network=args.network, port=args.port)
+        if not found:
+            raise PixerError(
+                f"no Pixer frames discovered on port {args.port}"
+                + (f" ({args.network})" if args.network else "")
+            )
+        return found[0]
+    return None
+
+
 def _create_renderer(args: argparse.Namespace) -> DisplayRenderer:
     if args.sim:
         return SimRenderer(output_dir=args.sim_output, firmware=args.firmware)
-    if args.host:
-        return PixerRenderer(host=args.host, port=args.port, firmware=args.firmware)
-    raise ValueError("either --sim or --host must be specified")
+    host = _resolve_host(args)
+    if host:
+        return PixerRenderer(
+            host=host,
+            port=args.port,
+            firmware=args.firmware,
+            probe=bool(getattr(args, "probe", False)),
+            min_battery=getattr(args, "min_battery", None),
+            full_waveform=getattr(args, "full_waveform", CLEAN),
+            partial_waveform=getattr(args, "partial_waveform", FAST),
+        )
+    raise ValueError("either --sim, --host, or --discover must be specified")
 
 
-def _create_data_source(args: argparse.Namespace) -> DataSource:
+def _create_data_source(
+    args: argparse.Namespace,
+    renderer: Optional[DisplayRenderer] = None,
+) -> DataSource:
+    if getattr(args, "local_data", False):
+        status_provider = renderer.status if isinstance(renderer, PixerRenderer) else None
+        return LocalSystemDataSource(
+            firmware_label=args.firmware,
+            status_provider=status_provider,
+            overlay_path=getattr(args, "overlay_json", None),
+        )
     if args.data_url and not args.sim:
         return HttpJsonDataSource(args.data_url)
     return MockDataSource()
@@ -145,11 +247,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    if not args.sim and not args.host:
-        parser.error("specify --sim for local PNG simulation or --host <IP> for hardware")
+    if not args.sim and not args.host and not args.discover:
+        parser.error("specify --sim for local PNG simulation, --host <IP>, or --discover for hardware")
 
-    renderer = _create_renderer(args)
-    source = _create_data_source(args)
+    try:
+        renderer = _create_renderer(args)
+    except (PixerError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    source = _create_data_source(args, renderer=renderer)
     pages = create_pages()
 
     temp_dir: Optional[tempfile.TemporaryDirectory] = None
@@ -168,20 +275,54 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if ctrl is not None:
                 ctrl.post_data_update(state)  # type: ignore[arg-type]
 
+        def _on_flush_error(exc: Exception) -> None:
+            print(f"[flush-error] {exc}", file=sys.stderr)
+
         data_sync = DataSyncService(
             source=source,
             cache=cache,
             poll_interval=args.poll_interval,
             on_update=_on_live_update if args.live else None,
         )
-        controller = AppController(renderer=renderer, pages=pages, data_sync=data_sync)
+        controller = AppController(
+            renderer=renderer,
+            pages=pages,
+            data_sync=data_sync,
+            full_refresh_after=args.full_refresh_after,
+            resilient_flushes=bool(args.live),
+            on_flush_error=_on_flush_error if args.live else None,
+        )
         controller_holder[0] = controller
 
+        key_reader: Optional[TerminalKeyReader] = None
+        remote_server: Optional[AppRemoteServer] = None
+        prev_sigterm = None
         try:
             if args.live:
                 res = controller.start()
                 print(_format_flush("start", controller.current_page.spec.page_id, res))
                 data_sync.start()
+                if args.web_port is not None:
+                    remote_server = AppRemoteServer(
+                        controller,
+                        host=args.web_bind,
+                        port=args.web_port,
+                    )
+                    remote_server.start()
+                    print(f"[remote] listening on {remote_server.url}")
+                if not args.no_keys:
+                    key_reader = TerminalKeyReader(controller)
+                    key_reader.start()
+                    print("[keys] n/-> next | p/<- prev | 1-3 page | r full-refresh | s sync | q quit")
+
+                def _handle_sigterm(signum: int, frame: object) -> None:
+                    controller.post_key(KeyEvent.QUIT)
+
+                try:
+                    prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+                except ValueError:
+                    prev_sigterm = None
+
                 try:
                     controller.run_loop()
                 except KeyboardInterrupt:
@@ -192,6 +333,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 res = controller.start()
                 print(_format_flush("start", controller.current_page.spec.page_id, res))
         finally:
+            if prev_sigterm is not None:
+                try:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
+                except ValueError:
+                    pass
+            if key_reader is not None:
+                key_reader.stop()
+            if remote_server is not None:
+                remote_server.stop()
             controller.stop()
     finally:
         if temp_dir is not None:

@@ -11,7 +11,7 @@ from .models import (
     default_offline_state,
 )
 from .service import DataSyncService
-from .sources import DataSource, HttpJsonDataSource, MockDataSource
+from .sources import DataSource, HttpJsonDataSource, LocalSystemDataSource, MockDataSource
 
 __all__ = [
     "AppState",
@@ -19,6 +19,7 @@ __all__ = [
     "DataSyncService",
     "FileStateCache",
     "HttpJsonDataSource",
+    "LocalSystemDataSource",
     "MockDataSource",
     "SystemStatus",
     "TodoItem",

@@ -39,13 +39,16 @@ __all__ = [
     "DisplayRenderer",
     "FRAME_BYTES",
     "FlushResult",
+    "LowBattery",
     "PANEL_HEIGHT",
     "PANEL_WIDTH",
+    "PixerError",
     "PixerRenderer",
     "ROW_STRIDE",
     "Rect",
     "RendererStateError",
     "SimRenderer",
+    "frame_to_png",
 ]
 
 PANEL_WIDTH, PANEL_HEIGHT = PANEL  # (1872, 1404)
@@ -94,6 +97,18 @@ def _check_rect(rect: RectLike) -> Region:
             f"rect ({x}, {y}, {width}, {height}) exceeds panel bounds {PANEL_WIDTH}x{PANEL_HEIGHT}"
         )
     return Region(x, y, width, height)
+
+
+def frame_to_png(
+    buffer: BufferLike,
+    *,
+    frame: str = "hal",
+    notes: Optional[dict[str, str]] = None,
+) -> bytes:
+    """Decode a 1872x1404 4-bit LSB framebuffer into an 8-bit grayscale PNG."""
+    raw = _check_buffer(buffer)
+    levels = _pixer.unpack_4bit(raw, PANEL_WIDTH, PANEL_HEIGHT)
+    return _pixer.gray_png(levels, PANEL_WIDTH, PANEL_HEIGHT, frame=frame, notes=notes)
 
 
 class DisplayRenderer(abc.ABC):
@@ -185,6 +200,30 @@ class PixerRenderer(DisplayRenderer):
 
     def Height(self) -> int:
         return PANEL_HEIGHT
+
+    def ping(self) -> bool:
+        """Check whether a Pixer frame answers #TEST# at host:port."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            return _pixer.is_pixer(self.host, self.port)
+
+    def status(self) -> dict[str, str]:
+        """Read firmware versions and battery percentage from the frame."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            info = _pixer.read_status(self.host, self.port)
+        raw_battery = info.get("Battery", "")
+        if raw_battery.endswith("%"):
+            try:
+                self._battery = (time.monotonic(), int(raw_battery[:-1]))
+            except ValueError:
+                pass
+        return info
+
+    def battery(self) -> int:
+        """Read the frame's current battery percentage and refresh the local cache."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            level = _pixer.read_battery(self.host, self.port)
+        self._battery = (time.monotonic(), level)
+        return level
 
     def _require_init(self) -> None:
         if not self._initialized:
@@ -284,6 +323,30 @@ class SimRenderer(DisplayRenderer):
     def Height(self) -> int:
         return PANEL_HEIGHT
 
+    def ping(self) -> bool:
+        """Check whether a Pixer frame answers #TEST# at host:port."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            return _pixer.is_pixer(self.host, self.port)
+
+    def status(self) -> dict[str, str]:
+        """Read firmware versions and battery percentage from the frame."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            info = _pixer.read_status(self.host, self.port)
+        raw_battery = info.get("Battery", "")
+        if raw_battery.endswith("%"):
+            try:
+                self._battery = (time.monotonic(), int(raw_battery[:-1]))
+            except ValueError:
+                pass
+        return info
+
+    def battery(self) -> int:
+        """Read the frame's current battery percentage and refresh the local cache."""
+        with _pixer.frame_lock(self.host, self.port, self.lock_wait):
+            level = _pixer.read_battery(self.host, self.port)
+        self._battery = (time.monotonic(), level)
+        return level
+
     def _require_init(self) -> None:
         if not self._initialized:
             raise RendererStateError("renderer is not initialized; call Init() first")
@@ -291,11 +354,10 @@ class SimRenderer(DisplayRenderer):
     def _export(self, mode: str, area: Optional[Region]) -> Path:
         self._seq += 1
         out_path = self.output_dir / f"frame_{self._seq:03d}_{mode}.png"
-        levels = _pixer.unpack_4bit(bytes(self._vram), PANEL_WIDTH, PANEL_HEIGHT)
         notes = {"mode": mode}
         if area is not None:
             notes["region"] = f"{area.x},{area.y},{area.width},{area.height}"
-        out_path.write_bytes(_pixer.gray_png(levels, PANEL_WIDTH, PANEL_HEIGHT, frame="sim", notes=notes))
+        out_path.write_bytes(frame_to_png(self._vram, frame="sim", notes=notes))
         return out_path
 
     def FlushFull(self, buffer: BufferLike) -> FlushResult:

@@ -23,6 +23,7 @@ from pixer.hal import (  # noqa: E402
     Rect,
     RendererStateError,
     SimRenderer,
+    frame_to_png,
 )
 
 
@@ -211,6 +212,35 @@ class PixerRendererTests(unittest.TestCase):
                 with self.assertRaises(LowBattery):
                     renderer.FlushFull(buf)
         upload.assert_not_called()
+
+    def test_hardware_diagnostics_ping_battery_and_status(self):
+        status_payload = {
+            "Battery": "84%",
+            "BLE firmware": "1.2",
+            "Display firmware": "IT8951",
+            "MCU firmware": "2.1",
+        }
+        renderer = PixerRenderer("10.1.7.102", firmware="partial", min_battery=20)
+        with unittest.mock.patch.object(pixer_upload, "is_pixer", return_value=True) as ping_fn, \
+                unittest.mock.patch.object(pixer_upload, "read_status", return_value=status_payload) as status_fn, \
+                unittest.mock.patch.object(pixer_upload, "read_battery", return_value=77) as bat_fn:
+            self.assertTrue(renderer.ping())
+            self.assertEqual(renderer.status(), status_payload)
+            self.assertIsNotNone(renderer._battery)
+            self.assertEqual(renderer._battery[1], 84)
+            self.assertEqual(renderer.battery(), 77)
+            self.assertEqual(renderer._battery[1], 77)
+        ping_fn.assert_called_once_with("10.1.7.102", pixer_upload.DEFAULT_PORT)
+        status_fn.assert_called_once_with("10.1.7.102", pixer_upload.DEFAULT_PORT)
+        bat_fn.assert_called_once_with("10.1.7.102", pixer_upload.DEFAULT_PORT)
+
+    def test_frame_to_png_encodes_valid_grayscale_png_and_validates_size(self):
+        png = frame_to_png(solid_frame(7), frame="preview")
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        w, h, bd, ct = struct.unpack(">IIBB", png[16:26])
+        self.assertEqual((w, h, bd, ct), (PANEL_WIDTH, PANEL_HEIGHT, 8, 0))
+        with self.assertRaises(ValueError):
+            frame_to_png(b"\x00" * 10)
 
 
 class DemoClosedLoopTests(unittest.TestCase):
