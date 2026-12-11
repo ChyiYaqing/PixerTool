@@ -11,7 +11,8 @@ from .models import (
     default_offline_state,
 )
 from .service import DataSyncService
-from .sources import DataSource, HttpJsonDataSource, MockDataSource
+from .sources import DataSource, HttpJsonDataSource, LocalSystemDataSource, MockDataSource
+from .weather import OpenMeteoWeatherProvider, map_wmo_code
 
 __all__ = [
     "AppState",
@@ -19,11 +20,14 @@ __all__ = [
     "DataSyncService",
     "FileStateCache",
     "HttpJsonDataSource",
+    "LocalSystemDataSource",
     "MockDataSource",
+    "OpenMeteoWeatherProvider",
     "SystemStatus",
     "TodoItem",
     "WeatherInfo",
     "app_state_from_dict",
     "app_state_to_dict",
     "default_offline_state",
+    "map_wmo_code",
 ]

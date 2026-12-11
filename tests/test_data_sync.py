@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from unittest import mock
@@ -18,13 +19,16 @@ from internal.data import (
     DataSyncService,
     FileStateCache,
     HttpJsonDataSource,
+    LocalSystemDataSource,
     MockDataSource,
+    OpenMeteoWeatherProvider,
     SystemStatus,
     TodoItem,
     WeatherInfo,
     app_state_from_dict,
     app_state_to_dict,
     default_offline_state,
+    map_wmo_code,
 )
 
 
@@ -516,6 +520,197 @@ class TestDataSyncService(unittest.TestCase):
                 self.assertEqual(revs[:3], [1, 2, 3])
             finally:
                 svc.stop()
+
+
+class TestLocalSystemDataSource(unittest.TestCase):
+    def test_fetches_live_clock_injected_hardware_status_and_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            overlay = Path(tmpdir) / "overlay.json"
+            overlay.write_text(
+                json.dumps(
+                    {
+                        "headline": "Desk Board Live",
+                        "wifi_ssid": "Office-5G",
+                        "wifi_rssi_dbm": -48,
+                        "todos": [
+                            {"time_str": "10:00", "title": "Ship PR", "done": True, "tag": "DEV"},
+                            {"time_str": "14:00", "title": "Test frame", "done": False, "tag": "HW"},
+                        ],
+                        "weather": {
+                            "location": "Hangzhou",
+                            "condition": "Clear",
+                            "icon": "sun",
+                            "temp_c": 19.5,
+                            "high_c": 22.0,
+                            "low_c": 12.0,
+                            "humidity": 48,
+                            "wind_kmh": 8.5,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            hw_calls = [0]
+
+            def status_provider() -> dict[str, str]:
+                hw_calls[0] += 1
+                if hw_calls[0] == 1:
+                    return {"Battery": "86%", "MCU firmware": "v2.3"}
+                raise RuntimeError("frame asleep")
+
+            src = LocalSystemDataSource(
+                firmware_label="partial",
+                status_provider=status_provider,
+                overlay_path=overlay,
+                clock=lambda: datetime(2026, 12, 11, 8, 45, 0, tzinfo=timezone.utc),
+                telemetry_provider=lambda: (22.4, 53.1, "2d 05h 10m"),
+            )
+
+            s1 = src.fetch()
+            self.assertEqual(s1.time_hm, "08:45")
+            self.assertEqual(s1.date_str, "2026-12-11")
+            self.assertEqual(s1.headline, "Desk Board Live")
+            self.assertEqual(len(s1.todos), 2)
+            self.assertEqual(s1.weather.location, "Hangzhou")
+            self.assertEqual(s1.system.battery_pct, 86)
+            self.assertEqual(s1.system.firmware, "partial (v2.3)")
+            self.assertEqual(s1.system.cpu_pct, 22.4)
+            self.assertEqual(s1.system.mem_pct, 53.1)
+            self.assertEqual(s1.system.uptime_str, "2d 05h 10m")
+            self.assertFalse(s1.system.stale)
+            self.assertEqual(s1.revision, 1)
+
+            # Second fetch: hardware probe fails -> retains last known battery & marks stale
+            s2 = src.fetch()
+            self.assertEqual(s2.system.battery_pct, 86)
+            self.assertTrue(s2.system.stale)
+            self.assertEqual(s2.revision, 2)
+
+    def test_handles_missing_or_corrupt_overlay_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad = Path(tmpdir) / "bad.json"
+            bad.write_text("{not-json", encoding="utf-8")
+            src = LocalSystemDataSource(
+                overlay_path=bad,
+                clock=lambda: datetime(2026, 12, 11, 9, 0, 0, tzinfo=timezone.utc),
+                telemetry_provider=lambda: (5.0, 30.0, "10m"),
+            )
+            state = src.fetch()
+            self.assertEqual(state.time_hm, "09:00")
+            self.assertEqual(state.todos, ())
+            self.assertEqual(state.headline, "Live Pixer E-Ink Display")
+
+    def test_city_weather_provider_dynamic_switch_and_fallback(self) -> None:
+        calls: list[str] = []
+
+        def fake_weather(city: str, timeout: float) -> WeatherInfo:
+            calls.append(city)
+            if city == "BrokenCity":
+                raise RuntimeError("weather API timeout")
+            if city == "Hangzhou":
+                return WeatherInfo("Hangzhou", "Clear Sky", "sun", 18.2, 21.0, 11.5, 55, 9.4)
+            return WeatherInfo("Tokyo", "Light Rain", "rain", 14.0, 16.5, 10.0, 78, 16.2)
+
+        src = LocalSystemDataSource(
+            city="Hangzhou",
+            weather_provider=fake_weather,
+            clock=lambda: datetime(2026, 12, 11, 9, 15, 0, tzinfo=timezone.utc),
+            telemetry_provider=lambda: (12.0, 40.0, "1h 05m"),
+        )
+        s1 = src.fetch()
+        self.assertEqual(s1.weather.location, "Hangzhou")
+        self.assertEqual(s1.weather.temp_c, 18.2)
+        self.assertFalse(s1.system.stale)
+
+        src.set_city("Tokyo")
+        s2 = src.fetch()
+        self.assertEqual(s2.weather.location, "Tokyo")
+        self.assertEqual(s2.weather.icon, "rain")
+        self.assertFalse(s2.system.stale)
+
+        src.set_city("BrokenCity")
+        s3 = src.fetch()
+        self.assertEqual(s3.weather.location, "BrokenCity")
+        self.assertEqual(s3.weather.condition, "Weather Unavailable")
+        self.assertTrue(s3.system.stale)
+        self.assertEqual(calls, ["Hangzhou", "Tokyo", "BrokenCity"])
+
+
+class TestOpenMeteoWeatherProviderAndCitySync(unittest.TestCase):
+    def test_open_meteo_geocode_forecast_and_ttl_cache(self) -> None:
+        now = [1000.0]
+        urls: list[str] = []
+
+        def fake_get_json(url: str, timeout: float) -> dict[str, object]:
+            urls.append(url)
+            if "geocoding-api" in url:
+                if "UnknownNowhere" in url:
+                    return {"results": []}
+                return {
+                    "results": [
+                        {"name": "Hangzhou", "latitude": 30.2936, "longitude": 120.1614}
+                    ]
+                }
+            return {
+                "current": {
+                    "temperature_2m": 19.6,
+                    "relative_humidity_2m": 62,
+                    "weather_code": 63,
+                    "wind_speed_10m": 13.4,
+                },
+                "daily": {
+                    "temperature_2m_max": [22.1],
+                    "temperature_2m_min": [12.8],
+                },
+            }
+
+        self.assertEqual(map_wmo_code(0), ("Clear Sky", "sun"))
+        self.assertEqual(map_wmo_code(63), ("Rain", "rain"))
+        self.assertEqual(map_wmo_code(2), ("Partly Cloudy", "cloud"))
+
+        provider = OpenMeteoWeatherProvider(
+            min_fetch_interval=300.0,
+            get_json=fake_get_json,  # type: ignore[arg-type]
+            monotonic_fn=lambda: now[0],
+        )
+        w1 = provider.fetch("杭州", timeout=2.0)
+        self.assertEqual(w1.location, "Hangzhou")
+        self.assertEqual(w1.condition, "Rain")
+        self.assertEqual(w1.icon, "rain")
+        self.assertEqual((w1.temp_c, w1.high_c, w1.low_c), (19.6, 22.1, 12.8))
+        self.assertEqual((w1.humidity, w1.wind_kmh), (62, 13.4))
+        self.assertEqual(len(urls), 2)
+
+        # Within TTL -> served from cache without additional HTTP calls
+        now[0] = 1100.0
+        w2 = provider.fetch("杭州", timeout=2.0)
+        self.assertEqual(w2, w1)
+        self.assertEqual(len(urls), 2)
+
+        # After TTL -> reuses geocode cache, only calls forecast endpoint
+        now[0] = 1400.0
+        provider.fetch("杭州", timeout=2.0)
+        self.assertEqual(len(urls), 3)
+        self.assertIn("api.open-meteo.com", urls[-1])
+
+        with self.assertRaises(ValueError):
+            provider.fetch("UnknownNowhere", timeout=2.0)
+
+    def test_mock_source_and_service_set_city(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache = FileStateCache(Path(tmpdir) / "state.json")
+            src = MockDataSource(city="Hangzhou")
+            svc = DataSyncService(src, cache)
+            s1 = svc.sync_once()
+            self.assertEqual(s1.weather.location, "Hangzhou")
+
+            s2 = svc.set_city("Shanghai")
+            self.assertEqual(s2.weather.location, "Shanghai")
+            self.assertEqual(svc.current().weather.location, "Shanghai")
+            cached = cache.load()
+            self.assertIsNotNone(cached)
+            assert cached is not None
+            self.assertEqual(cached.weather.location, "Shanghai")
 
 
 if __name__ == "__main__":

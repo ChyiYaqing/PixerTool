@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
+import io
+import json
 import struct
 import subprocess
 import sys
@@ -12,12 +15,23 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
+from unittest import mock
 
-from internal.app import AppController, KeyEvent
+from internal.app import (
+    AppController,
+    AppRemoteServer,
+    KeyEvent,
+    TerminalKeyReader,
+    dispatch_key_sequence,
+    parse_key_sequence,
+)
+from internal.data import DataSyncService, FileStateCache, LocalSystemDataSource, MockDataSource
+from internal.ui.pages import create_pages
 from pixer.hal import (
     DisplayRenderer,
     FRAME_BYTES,
     FlushResult,
+    LowBattery,
     PANEL_HEIGHT,
     PANEL_WIDTH,
     PixerRenderer,
@@ -461,7 +475,21 @@ class TestCliAndEndToEndSim(unittest.TestCase):
         self.assertIsInstance(sim_renderer, SimRenderer)
 
         hw_args = parser.parse_args(
-            ["--host", "192.168.1.50", "--port", "6001", "--firmware", "waveform"]
+            [
+                "--host",
+                "192.168.1.50",
+                "--port",
+                "6001",
+                "--firmware",
+                "waveform",
+                "--probe",
+                "--min-battery",
+                "25",
+                "--full-waveform",
+                "2",
+                "--partial-waveform",
+                "3",
+            ]
         )
         hw_renderer = pixer_app._create_renderer(hw_args)
         self.assertIsInstance(hw_renderer, PixerRenderer)
@@ -469,6 +497,296 @@ class TestCliAndEndToEndSim(unittest.TestCase):
         self.assertEqual(hw_renderer.host, "192.168.1.50")
         self.assertEqual(hw_renderer.port, 6001)
         self.assertEqual(hw_renderer.firmware, "waveform")
+        self.assertTrue(hw_renderer.probe)
+        self.assertEqual(hw_renderer.min_battery, 25)
+        self.assertEqual(hw_renderer.full_waveform, "2")
+        self.assertEqual(hw_renderer.partial_waveform, "3")
+
+        local_args = parser.parse_args(
+            ["--host", "192.168.1.50", "--local-data", "--city", "Hangzhou"]
+        )
+        local_src = pixer_app._create_data_source(local_args, renderer=hw_renderer)
+        self.assertIsInstance(local_src, LocalSystemDataSource)
+        assert isinstance(local_src, LocalSystemDataSource)
+        self.assertEqual(local_src.city, "Hangzhou")
+        self.assertIsNotNone(local_src._weather_provider)
+
+        offline_local_args = parser.parse_args(
+            ["--sim", "--local-data", "--city", "Shanghai", "--no-live-weather"]
+        )
+        offline_local_src = pixer_app._create_data_source(offline_local_args)
+        self.assertIsInstance(offline_local_src, LocalSystemDataSource)
+        assert isinstance(offline_local_src, LocalSystemDataSource)
+        self.assertEqual(offline_local_src.city, "Shanghai")
+        self.assertIsNone(offline_local_src._weather_provider)
+
+        sim_city_args = parser.parse_args(["--sim", "--city", "Tokyo"])
+        sim_city_src = pixer_app._create_data_source(sim_city_args)
+        self.assertIsInstance(sim_city_src, MockDataSource)
+        assert isinstance(sim_city_src, MockDataSource)
+        self.assertEqual(sim_city_src.city, "Tokyo")
+
+        with mock.patch.object(pixer_app, "discover_pixer", return_value=["10.1.7.88"]) as disc:
+            disc_args = parser.parse_args(["--discover", "--network", "10.1.7.0/24"])
+            disc_renderer = pixer_app._create_renderer(disc_args)
+        self.assertIsInstance(disc_renderer, PixerRenderer)
+        assert isinstance(disc_renderer, PixerRenderer)
+        self.assertEqual(disc_renderer.host, "10.1.7.88")
+        disc.assert_called_once_with(network="10.1.7.0/24", port=6000)
+
+
+class TestInteractiveAndResilienceExtensions(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="pixer_ext_test_")
+        self.cache = FileStateCache(Path(self._tmp.name) / "cache.json")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_goto_page_sync_now_and_time_based_full_refresh(self) -> None:
+        now = [100.0]
+        renderer = _RecordingRenderer()
+        pages = [
+            _FakePage("dashboard", full_refresh_every=10),
+            _FakePage("schedule", full_refresh_every=10),
+            _FakePage("status", full_refresh_every=10),
+        ]
+        sync = _FakeDataSync(
+            [
+                _FakeState(rev=1, clock="09:00"),
+                _FakeState(rev=2, clock="09:01"),
+                _FakeState(rev=3, clock="09:02"),
+            ]
+        )
+        ctrl = AppController(
+            renderer=renderer,
+            pages=pages,
+            data_sync=sync,  # type: ignore[arg-type]
+            full_refresh_after=60.0,
+            monotonic_fn=lambda: now[0],
+        )
+        ctrl.start()
+        self.assertEqual(len(ctrl.last_frame or b""), FRAME_BYTES)
+
+        res_goto = ctrl.handle_goto_page(2)
+        self.assertEqual(res_goto.mode, "full")
+        self.assertEqual(ctrl.current_page_index, 2)
+        with self.assertRaises(IndexError):
+            ctrl.handle_goto_page(5)
+        with self.assertRaises(TypeError):
+            ctrl.handle_goto_page(True)  # type: ignore[arg-type]
+
+        now[0] = 120.0
+        res_sync1 = ctrl.handle_key(KeyEvent.SYNC_NOW)
+        self.assertIsNotNone(res_sync1)
+        assert res_sync1 is not None
+        self.assertEqual(res_sync1.mode, "partial")
+        self.assertEqual(ctrl.partial_count, 1)
+
+        now[0] = 200.0
+        res_sync2 = ctrl.handle_key(KeyEvent.SYNC_NOW)
+        self.assertIsNotNone(res_sync2)
+        assert res_sync2 is not None
+        self.assertEqual(res_sync2.mode, "full")
+        self.assertEqual(ctrl.partial_count, 0)
+
+        snap = ctrl.snapshot()
+        self.assertEqual(snap["page_id"], "status")
+        self.assertTrue(snap["has_frame"])
+        ctrl.stop()
+
+    def test_resilient_flushes_survive_low_battery_and_recover(self) -> None:
+        class _FlakyRenderer(_RecordingRenderer):
+            def __init__(self) -> None:
+                super().__init__()
+                self.fail_next = False
+
+            def FlushPartial(self, buffer: Any, rect: Any) -> FlushResult:
+                if self.fail_next:
+                    self.fail_next = False
+                    raise LowBattery(8, 20)
+                return super().FlushPartial(buffer, rect)
+
+        renderer = _FlakyRenderer()
+        pages = [_FakePage("dashboard", full_refresh_every=5)]
+        sync = _FakeDataSync(
+            [
+                _FakeState(rev=1, clock="09:00"),
+                _FakeState(rev=2, clock="09:01"),
+                _FakeState(rev=3, clock="09:02"),
+            ]
+        )
+        seen_errors: list[Exception] = []
+        ctrl = AppController(
+            renderer=renderer,
+            pages=pages,
+            data_sync=sync,  # type: ignore[arg-type]
+            resilient_flushes=True,
+            on_flush_error=seen_errors.append,
+        )
+        ctrl.start()
+
+        renderer.fail_next = True
+        ctrl.post_data_update(sync.sync_once())
+        res_failed = ctrl.step(timeout=1.0)
+        self.assertIsNone(res_failed)
+        self.assertEqual(len(seen_errors), 1)
+        self.assertIsInstance(seen_errors[0], LowBattery)
+        self.assertIsNotNone(ctrl.last_error)
+
+        ctrl.post_data_update(sync.sync_once())
+        res_ok = ctrl.step(timeout=1.0)
+        self.assertIsNotNone(res_ok)
+        self.assertIsNone(ctrl.last_error)
+        ctrl.stop()
+
+    def test_key_parser_and_terminal_key_reader_stream(self) -> None:
+        self.assertEqual(parse_key_sequence("n"), KeyEvent.NEXT_PAGE)
+        self.assertEqual(parse_key_sequence("\x1b[C"), KeyEvent.NEXT_PAGE)
+        self.assertEqual(parse_key_sequence("p"), KeyEvent.PREV_PAGE)
+        self.assertEqual(parse_key_sequence("\x1b[D"), KeyEvent.PREV_PAGE)
+        self.assertEqual(parse_key_sequence("r"), KeyEvent.REFRESH_FULL)
+        self.assertEqual(parse_key_sequence("s"), KeyEvent.SYNC_NOW)
+        self.assertEqual(parse_key_sequence("2", page_count=3), ("goto", 1))
+        self.assertIsNone(parse_key_sequence("9", page_count=3))
+        self.assertEqual(parse_key_sequence("q"), KeyEvent.QUIT)
+        self.assertEqual(parse_key_sequence("\x03"), KeyEvent.QUIT)
+
+        renderer = _RecordingRenderer()
+        pages = [
+            _FakePage("dashboard", full_refresh_every=5),
+            _FakePage("schedule", full_refresh_every=5),
+            _FakePage("status", full_refresh_every=5),
+        ]
+        sync = _FakeDataSync(
+            [_FakeState(rev=1, clock="09:00"), _FakeState(rev=2, clock="09:01")]
+        )
+        ctrl = AppController(renderer=renderer, pages=pages, data_sync=sync)  # type: ignore[arg-type]
+        ctrl.start()
+
+        self.assertTrue(dispatch_key_sequence(ctrl, "3"))
+        ctrl.step(timeout=1.0)
+        self.assertEqual(ctrl.current_page_index, 2)
+
+        stream = io.StringIO("p\ns\nq\n")
+        reader = TerminalKeyReader(ctrl, stream=stream, poll_interval=0.02)
+        reader.start()
+        ctrl.run_loop(poll_timeout=0.05)
+        reader.stop()
+        self.assertEqual(ctrl.current_page_index, 1)
+        self.assertTrue(ctrl.is_stopping)
+        ctrl.stop()
+
+    def test_handle_set_city_triggers_partial_weather_update(self) -> None:
+        renderer = _RecordingRenderer()
+        pages = create_pages()
+        source = MockDataSource(city="Hangzhou")
+        data_sync = DataSyncService(source=source, cache=self.cache, poll_interval=60.0)
+        ctrl = AppController(renderer=renderer, pages=pages, data_sync=data_sync)
+        ctrl.start()
+        ctrl.handle_goto_page(2)  # StatusPage (Weather Conditions + System Telemetry)
+        self.assertEqual(ctrl.snapshot()["city"], "Hangzhou")
+
+        res = ctrl.handle_set_city("Tokyo")
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res.mode, "partial")
+        self.assertEqual(ctrl.snapshot()["city"], "Tokyo")
+        with self.assertRaises(ValueError):
+            ctrl.handle_set_city("  ")
+        ctrl.stop()
+
+    def test_web_remote_server_endpoints_and_actions(self) -> None:
+        renderer = _RecordingRenderer()
+        pages = create_pages()
+        data_sync = DataSyncService(source=MockDataSource(), cache=self.cache, poll_interval=60.0)
+        ctrl = AppController(renderer=renderer, pages=pages, data_sync=data_sync)
+        ctrl.start()
+
+        server = AppRemoteServer(ctrl, host="127.0.0.1", port=0)
+        server.start()
+
+        loop_thread = threading.Thread(target=ctrl.run_loop, kwargs={"poll_timeout": 0.02}, daemon=True)
+        loop_thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=3.0)
+            try:
+                conn.request("GET", "/")
+                resp = conn.getresponse()
+                html = resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertIn(b"PIXER E-INK REMOTE", html)
+
+                conn.request("GET", "/frame.png")
+                resp = conn.getresponse()
+                png = resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+                conn.request(
+                    "POST",
+                    "/api/action",
+                    body=json.dumps({"action": "goto", "page": 2}),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 202)
+
+                deadline = time.monotonic() + 2.0
+                while ctrl.current_page_index != 2 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(ctrl.current_page_index, 2)
+
+                conn.request("GET", "/api/status")
+                resp = conn.getresponse()
+                status = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(status["page_id"], "status")
+                self.assertEqual(status["revision"], 1)
+                self.assertEqual(status["city"], "San Francisco")
+
+                conn.request(
+                    "POST",
+                    "/api/action",
+                    body=json.dumps({"action": "set_city", "city": "Hangzhou"}),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 202)
+
+                deadline = time.monotonic() + 2.0
+                while ctrl.snapshot()["city"] != "Hangzhou" and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(ctrl.snapshot()["city"], "Hangzhou")
+
+                conn.request(
+                    "POST",
+                    "/api/action",
+                    body=json.dumps({"action": "set_city", "city": "   "}),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 400)
+
+                conn.request(
+                    "POST",
+                    "/api/action",
+                    body=json.dumps({"action": "invalid"}),
+                    headers={"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 400)
+            finally:
+                conn.close()
+        finally:
+            ctrl.post_key(KeyEvent.QUIT)
+            loop_thread.join(timeout=2.0)
+            server.stop()
+            ctrl.stop()
 
 
 if __name__ == "__main__":
