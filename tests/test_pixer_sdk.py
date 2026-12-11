@@ -136,6 +136,31 @@ class PlanTests(unittest.TestCase):
         changed = frame(Picture().box(31, 7, 33, 9))
         self.assertEqual(pixer.changed_box(self.blank, changed), pixer.Region(30, 7, 4, 2))
 
+    def test_plan_for_shown_enforces_refresh_limits(self):
+        fresh = pixer.Shown(self.blank, full_at=1000.0, fast=0)
+        self.assertEqual(
+            pixer._plan_for_shown(fresh, self.clock, "partial", full_after=60.0, now=1059.0)[:3],
+            ("region", pixer.plan(self.blank, self.clock, "partial").region, pixer.FAST),
+        )
+        self.assertEqual(
+            pixer._plan_for_shown(fresh, self.clock, "partial", full_after=60.0, now=1060.0)[:3],
+            ("full", None, pixer.REPLACE),
+        )
+        unknown_flash = pixer.Shown(self.blank, full_at=None, fast=0)
+        self.assertEqual(
+            pixer._plan_for_shown(unknown_flash, self.clock, "partial", full_after=60.0, now=1000.0)[:3],
+            ("full", None, pixer.REPLACE),
+        )
+        self.assertEqual(
+            pixer._plan_for_shown(unknown_flash, self.clock, "partial", full_after=None, full_every=None, now=1000.0).kind,
+            "region",
+        )
+        counted = pixer.Shown(self.blank, full_at=1000.0, fast=2)
+        self.assertEqual(
+            pixer._plan_for_shown(counted, self.clock, "waveform", full_after=None, full_every=2, now=1000.0)[:3],
+            ("full", None, pixer.REPLACE),
+        )
+
     def test_bayer_keeps_full_frame_changes_inside_the_edited_rectangle(self):
         box = pixer.Region(30, 7, 38, 23)
         before = GrayPicture(gray=128)
@@ -667,6 +692,229 @@ class BoundaryHardeningTests(unittest.TestCase):
             )
             with unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", shown):
                 self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+
+
+class EncodeImageTests(unittest.TestCase):
+    def test_encode_image_accepts_raw_frame_bytes_and_render_result(self):
+        raw = b"\xff" * pixer.FRAME_BYTES
+        with unittest.mock.patch.object(pixer_upload, "build_payload") as build_payload:
+            for buf in (raw, bytearray(raw), memoryview(raw)):
+                self.assertEqual(pixer.encode_image(buf), (raw, WIDTH, HEIGHT))
+            rendered = pixer.render_text(pixer.TextSpec(body="Hello"), backend="bitmap")
+            self.assertEqual(pixer.encode_image(rendered), (rendered.packed, WIDTH, HEIGHT))
+        build_payload.assert_not_called()
+
+    def test_encode_image_routes_png_bytes_through_temp_file_and_cleans_up(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"payload"
+        seen_paths = []
+        packed = b"\xaa" * pixer.FRAME_BYTES
+
+        def fake_build(path, orientation, fit, dither):
+            seen_paths.append(path)
+            self.assertEqual(path.read_bytes(), png_bytes)
+            self.assertEqual((orientation, fit, dither), ("landscape", "contain", "bayer"))
+            return packed, WIDTH, HEIGHT
+
+        with unittest.mock.patch.object(pixer_upload, "build_payload", side_effect=fake_build):
+            result = pixer.encode_image(png_bytes, dither="bayer", fit="contain", orientation="landscape")
+        self.assertEqual(result, (packed, WIDTH, HEIGHT))
+        self.assertEqual(len(seen_paths), 1)
+        self.assertFalse(seen_paths[0].exists())
+
+    def test_encode_image_rejects_empty_bytes_and_invalid_options(self):
+        with self.assertRaises(ValueError):
+            pixer.encode_image(b"")
+        with self.assertRaises(ValueError):
+            pixer.encode_image(b"\xff" * pixer.FRAME_BYTES, dither="bogus")
+        with self.assertRaises(ValueError):
+            pixer.encode_image(b"\xff" * pixer.FRAME_BYTES, fit="stretch")
+        with self.assertRaises(ValueError):
+            pixer.encode_image(b"\xff" * pixer.FRAME_BYTES, orientation="sideways")
+
+
+class FromEnvAndConnectTests(unittest.TestCase):
+    def test_from_env_uses_defaults_reads_env_and_honors_overrides(self):
+        with unittest.mock.patch.dict("os.environ", {"PIXER_HOST": "10.0.0.42"}, clear=True):
+            client = pixer.Pixer.from_env()
+            self.assertEqual((client.host, client.port, client.firmware, client.dither), ("10.0.0.42", 6000, "partial", "none"))
+            self.assertIsNone(client.min_battery)
+
+        env = {
+            "PIXER_HOST": "10.0.0.42",
+            "PIXER_PORT": "6001",
+            "PIXER_FIRMWARE": "waveform",
+            "PIXER_DITHER": "bayer",
+            "PIXER_MIN_BATTERY": "25",
+            "PIXER_LOCK_WAIT": "12.5",
+        }
+        with unittest.mock.patch.dict("os.environ", env, clear=True):
+            client = pixer.Pixer.from_env()
+            self.assertEqual(
+                (client.host, client.port, client.firmware, client.dither, client.min_battery, client.lock_wait),
+                ("10.0.0.42", 6001, "waveform", "bayer", 25, 12.5),
+            )
+            overridden = pixer.Pixer.from_env(host="10.0.0.99", port=6002, firmware="stock", dither="app", min_battery=10, lock_wait=3.0)
+            self.assertEqual(
+                (overridden.host, overridden.port, overridden.firmware, overridden.dither, overridden.min_battery, overridden.lock_wait),
+                ("10.0.0.99", 6002, "stock", "app", 10, 3.0),
+            )
+
+    def test_from_env_rejects_missing_host_and_bad_env_numbers(self):
+        with unittest.mock.patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(ValueError):
+                pixer.Pixer.from_env()
+        for bad_env in (
+            {"PIXER_HOST": "10.0.0.9", "PIXER_PORT": "abc"},
+            {"PIXER_HOST": "10.0.0.9", "PIXER_PORT": "0"},
+            {"PIXER_HOST": "10.0.0.9", "PIXER_PORT": "70000"},
+            {"PIXER_HOST": "10.0.0.9", "PIXER_MIN_BATTERY": "high"},
+            {"PIXER_HOST": "10.0.0.9", "PIXER_MIN_BATTERY": "120"},
+            {"PIXER_HOST": "10.0.0.9", "PIXER_LOCK_WAIT": "nan"},
+            {"PIXER_HOST": "10.0.0.9", "PIXER_LOCK_WAIT": "-5"},
+        ):
+            with self.subTest(env=bad_env), unittest.mock.patch.dict("os.environ", bad_env, clear=True):
+                with self.assertRaises(ValueError):
+                    pixer.Pixer.from_env()
+
+    def test_connect_uses_explicit_host_or_discovers_unique_frame(self):
+        with unittest.mock.patch.object(pixer, "discover") as disc:
+            client = pixer.Pixer.connect("10.0.0.9", port=6001, firmware="stock")
+            self.assertEqual((client.host, client.port, client.firmware), ("10.0.0.9", 6001, "stock"))
+            disc.assert_not_called()
+
+        with unittest.mock.patch.object(pixer, "discover", return_value=[]):
+            with self.assertRaises(pixer.PixerError):
+                pixer.Pixer.connect()
+
+        with unittest.mock.patch.object(pixer, "discover", return_value=["10.0.0.5"]):
+            client = pixer.Pixer.connect(network="10.0.0.0/24", firmware="partial")
+            self.assertEqual(client.host, "10.0.0.5")
+
+        with unittest.mock.patch.object(pixer, "discover", return_value=["10.0.0.5", "10.0.0.6"]):
+            with self.assertRaises(pixer.PixerError) as caught:
+                pixer.Pixer.connect()
+            self.assertIn("10.0.0.5", str(caught.exception))
+            self.assertIn("10.0.0.6", str(caught.exception))
+
+
+class InfoPreviewAndHighLevelTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patches = (
+            unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", Path(folder.name) / "shown.png"),
+            unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name)),
+            unittest.mock.patch.object(pixer_upload, "upload_payload", return_value=b"#end1#"),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.upload = pixer_upload.upload_payload
+        self.frame = pixer.Pixer("10.0.0.9", firmware="partial")
+
+    def test_info_parses_reachable_status_and_handles_unreachable_and_busy(self):
+        self.frame.show(Picture())
+        self.frame.show(Picture().box(0, 0, 32, 32))
+        status_payload = {
+            "Battery": "84%",
+            "BLE firmware": "1.2",
+            "Display firmware": "3.4",
+            "MCU firmware": "5.6",
+        }
+        with unittest.mock.patch.object(pixer_upload, "read_status", return_value=status_payload):
+            info = self.frame.info()
+        self.assertTrue(info.reachable)
+        self.assertEqual((info.host, info.port, info.firmware_mode), ("10.0.0.9", 6000, "partial"))
+        self.assertEqual((info.battery, info.ble_firmware, info.display_firmware, info.mcu_firmware), (84, "1.2", "3.4", "5.6"))
+        self.assertTrue(info.has_shown)
+        self.assertIsNotNone(info.shown_at)
+        self.assertEqual(info.fast_updates, 1)
+
+        with unittest.mock.patch.object(pixer_upload, "read_status", side_effect=pixer.PixerError("offline")):
+            offline = self.frame.info()
+            self.assertFalse(offline.reachable)
+            self.assertIsNone(offline.battery)
+            self.assertIsNone(offline.mcu_firmware)
+            self.assertTrue(offline.has_shown)
+            self.assertEqual(offline.fast_updates, 1)
+            with self.assertRaises(pixer.PixerError):
+                self.frame.info(raise_on_unreachable=True)
+
+        busy_frame = pixer.Pixer("10.0.0.9", firmware="partial", lock_wait=0)
+        with pixer_upload.frame_lock("10.0.0.9", 6000, wait=0):
+            with self.assertRaises(pixer.FrameBusy):
+                busy_frame.info()
+
+    def test_shown_png_returns_none_before_upload_and_valid_png_after(self):
+        self.assertIsNone(self.frame.shown_png())
+        self.assertIsNone(pixer.shown_png("10.0.0.9:6000"))
+        self.frame.show(Picture().box(10, 10, 80, 80))
+        png = self.frame.shown_png()
+        self.assertIsNotNone(png)
+        self.assertEqual(png, pixer.shown_png("10.0.0.9:6000"))
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_preview_plans_all_update_modes_without_uploading_or_mutating_shown(self):
+        pic1 = Picture().box(1500, 100, 1700, 160)
+        pic2 = Picture().box(1500, 100, 1600, 160)
+
+        first = self.frame.preview(pic1)
+        self.assertEqual((first.update.kind, first.update.waveform), ("full", pixer.REPLACE))
+        self.assertEqual((first.width, first.height), (WIDTH, HEIGHT))
+        self.assertTrue(first.png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(len(first.packed), pixer.FRAME_BYTES)
+        self.upload.assert_not_called()
+        self.assertFalse(pixer_upload.SHOWN_PATH.exists())
+
+        self.frame.show(pic1)
+        shown_before = pixer_upload.SHOWN_PATH.read_bytes()
+        calls_before = self.upload.call_count
+
+        same = self.frame.preview(pic1)
+        self.assertEqual(same.update.kind, "none")
+
+        partial = self.frame.preview(pic2)
+        self.assertEqual((partial.update.kind, partial.update.waveform), ("region", pixer.FAST))
+
+        clean = self.frame.preview(pic1, clean=True)
+        self.assertEqual((clean.update.kind, clean.update.waveform), ("full", pixer.CLEAN))
+
+        due_frame = pixer.Pixer("10.0.0.9", firmware="partial", full_after=None, full_every=1)
+        due_frame.show(pic2)
+        shown_after_fast = pixer_upload.SHOWN_PATH.read_bytes()
+        due_preview = due_frame.preview(pic1)
+        self.assertEqual((due_preview.update.kind, due_preview.update.waveform), ("full", pixer.REPLACE))
+        self.assertEqual(pixer_upload.SHOWN_PATH.read_bytes(), shown_after_fast)
+        self.assertEqual(self.upload.call_count, calls_before + 1)
+        self.assertNotEqual(shown_before, shown_after_fast)
+
+    def test_show_text_card_and_dashboard_use_partial_updates_on_small_changes(self):
+        t1 = self.frame.show_text("Hello world", title="Status", footer="10:00", backend="bitmap")
+        t2 = self.frame.show_text("Hello world", title="Status", footer="10:01", backend="bitmap")
+        self.assertEqual((t1.kind, t2.kind), ("full", "region"))
+
+        other = pixer.Pixer("10.0.0.10", firmware="partial")
+        c1 = other.show_card("Deploy", "Running tests", badge="STEP 1", items=["Build", "Test"], progress=0.4, backend="bitmap")
+        c2 = other.show_card("Deploy", "Running tests", badge="STEP 1", items=["Build", "Test"], progress=0.6, backend="bitmap")
+        self.assertEqual((c1.kind, c2.kind), ("full", "region"))
+
+        dash = pixer.Pixer("10.0.0.11", firmware="partial")
+        sections_a = [
+            pixer.DashboardSection(title="CPU", value="22%", detail="4 cores"),
+            {"title": "Queue", "value": "5", "items": ["job-1", "job-2"]},
+        ]
+        sections_b = [
+            pixer.DashboardSection(title="CPU", value="24%", detail="4 cores"),
+            {"title": "Queue", "value": "5", "items": ["job-1", "job-2"]},
+        ]
+        d1 = dash.show_dashboard("Ops", sections_a, subtitle="Live", backend="bitmap")
+        d2 = dash.show_dashboard("Ops", sections_b, subtitle="Live", backend="bitmap")
+        self.assertEqual((d1.kind, d2.kind), ("full", "region"))
+
+        with self.assertRaises(ValueError):
+            dash.show_dashboard("Ops", [{"value": "missing-title"}], backend="bitmap")
+        with self.assertRaises(ValueError):
+            dash.show_dashboard("Ops", [{"title": "OK", "extra": 1}], backend="bitmap")
 
 
 if __name__ == "__main__":
