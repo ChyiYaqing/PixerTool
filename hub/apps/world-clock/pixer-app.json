@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "world-clock",
+  "name": "World Clock",
+  "version": "1.0.0",
+  "summary": "Analog clocks for several time zones, light by day and dark by night, with the offset from the first zone.",
+  "description": "A grid of up to eight analog faces in the style of the macOS World Clock. Each shows the city, the digital time and the day and hour offset relative to the first zone. A face is white by day (06:00-18:00 local) and black at night. Time zones are IANA names such as Europe/London, given as a comma-separated list. Works offline; needs the system time zone database.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [
+    "pillow"
+  ],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "timezones",
+      "type": "string",
+      "default": "Shanghai=Asia/Shanghai,London=Europe/London,New York=America/New_York,Tokyo=Asia/Tokyo,Sydney=Australia/Sydney,Los Angeles=America/Los_Angeles",
+      "help": "Comma-separated IANA time zones, 1 to 8, optionally labelled as Label=Area/City. The first is the reference for the Today/Tomorrow and +N HRS line."
+    },
+    {
+      "name": "hour24",
+      "type": "boolean",
+      "default": true,
+      "help": "Use a 24-hour digital time; false shows 12-hour time with AM/PM."
+    }
+  ],
+  "tags": [
+    "clock",
+    "timezone",
+    "offline"
+  ]
+}
