@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "pixel-garden",
+  "name": "Procedural Pixel Garden",
+  "version": "1.0.0",
+  "summary": "Deterministic daily ink botanical specimen illustration rendered directly in 16-level grayscale.",
+  "description": "Generates a unique daily bonsai and wildflower ink specimen seeded by the calendar date or a custom seed string. Draws directly into a 1872x1404 4-bit grayscale framebuffer using pure Python math with zero external dependencies.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1440,
+  "preview_at": "2026-04-12T08:00:00Z",
+  "config": [
+    {
+      "name": "seed",
+      "type": "string",
+      "default": "",
+      "help": "Optional custom seed string; defaults to the UTC calendar date."
+    },
+    {
+      "name": "caption",
+      "type": "string",
+      "default": "",
+      "help": "Optional custom specimen label shown at the bottom of the print."
+    },
+    {
+      "name": "invert",
+      "type": "boolean",
+      "default": false,
+      "help": "Render dark night-ink palette instead of white paper background."
+    }
+  ],
+  "tags": [
+    "art",
+    "generative",
+    "offline"
+  ]
+}

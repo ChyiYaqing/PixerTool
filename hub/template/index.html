@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pixer Hub — 7.8" E-Paper Community Gallery</title>
+  <meta name="description" content="Community screens and zero-dependency apps for the 7.8-inch matte G+ Pixer e-paper frame.">
+  <meta name="color-scheme" content="light">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content" data-i18n="skipToContent">Skip to gallery</a>
+
+  <header class="site-header">
+    <div class="shell header-inner">
+      <div class="brand-group">
+        <a class="brand-lockup" href="#top" id="brand-home" aria-label="Pixer Hub">
+          <span class="chop-seal" aria-hidden="true">7.8&Prime;</span>
+          <span class="brand-text">
+            <span class="brand-name">PIXER HUB</span>
+            <span class="brand-sub" data-i18n="brandSubtitle">E-Paper Screen Registry</span>
+          </span>
+        </a>
+        <span class="catalog-counter" id="header-app-count" aria-live="polite">—</span>
+      </div>
+
+      <nav class="header-actions" aria-label="Utilities">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" id="lang-en" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" id="lang-zh" data-lang="zh" aria-pressed="false">中文</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="open-submit-modal" data-i18n="submitApp">Submit App</button>
+        <a class="btn btn-ghost" href="https://github.com/ChyiYaqing/PixerTool" target="_blank" rel="noopener noreferrer">
+          <span data-i18n="github">GitHub</span>
+          <span class="ext-arrow" aria-hidden="true">&#8599;</span>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="shell main-flow">
+    <div id="status-banner" class="status-banner" role="alert" hidden></div>
+
+    <section class="stage-section" id="frame-stage" aria-labelledby="stage-app-title">
+      <div class="stage-grid" id="stage-grid">
+        <div class="frame-column">
+          <div class="frame-viewport" id="frame-viewport">
+            <figure class="pixer-bezel" id="pixer-bezel" data-orientation="landscape" data-scale="fit">
+              <div class="bezel-recess">
+                <div class="epaper-aperture" id="epaper-aperture">
+                  <img
+                    id="stage-preview-img"
+                    class="epaper-image"
+                    src=""
+                    alt=""
+                    decoding="async"
+                  >
+                  <div class="epaper-flash" id="epaper-flash" aria-hidden="true"></div>
+                </div>
+              </div>
+              <figcaption class="bezel-colophon">
+                <span class="bezel-mark">G+ PIXER</span>
+                <span class="bezel-spec" id="bezel-spec">1872 &times; 1404 &middot; 16-GRAY &middot; 300 PPI</span>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="frame-toolbar">
+            <div class="scale-switch" role="group" aria-label="Frame display scale">
+              <button type="button" class="scale-btn" id="scale-fit" data-scale="fit" aria-pressed="true" data-i18n="scaleFit">Fit</button>
+              <button type="button" class="scale-btn" id="scale-actual" data-scale="actual" aria-pressed="false" data-i18n="scaleActual">Actual 7.8&Prime; (158mm)</button>
+            </div>
+            <div class="frame-toolbar-meta">
+              <span class="frame-orientation-label" id="stage-orientation">—</span>
+              <a
+                id="stage-full-png"
+                class="text-link"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="openFullPng"
+              >Open Full PNG &#8599;</a>
+            </div>
+          </div>
+          <p class="scale-note" id="scale-note" hidden data-i18n="scaleNote">
+            Rendered at physical 158mm active width (CSS mm varies slightly by display DPI). Scroll horizontally inside the stage if wider than your viewport.
+          </p>
+        </div>
+
+        <aside class="dossier-column" aria-label="Selected app details">
+          <div class="dossier-head">
+            <div class="dossier-kicker">
+              <span class="mono-pill" id="stage-app-id">—</span>
+              <span class="mono-pill" id="stage-app-version">—</span>
+              <span class="dossier-byline" id="stage-app-byline">—</span>
+            </div>
+            <h1 class="dossier-title" id="stage-app-title">—</h1>
+            <p class="dossier-summary" id="stage-app-summary"></p>
+            <p class="dossier-description" id="stage-app-description"></p>
+            <div class="badge-row" id="stage-badges"></div>
+            <div class="advisory-panel" id="stage-advisories" hidden></div>
+          </div>
+
+          <div class="commands-block" aria-label="CLI commands">
+            <p class="scale-note" id="cmd-unsafe-notice" hidden></p>
+            <div class="command-item" id="cmd-preview-item">
+              <div class="command-head">
+                <span class="command-label" data-i18n="cmdPreviewLabel">Zero-execution preview on frame</span>
+                <button type="button" class="copy-btn" id="copy-preview-cmd" data-i18n="copy">Copy</button>
+              </div>
+              <pre class="command-pre"><code id="cmd-preview-text"></code></pre>
+            </div>
+
+            <div class="command-item" id="cmd-install-item">
+              <div class="command-head">
+                <span class="command-label" data-i18n="cmdInstallLabel">Install &amp; verified run</span>
+                <button type="button" class="copy-btn" id="copy-install-cmd" data-i18n="copy">Copy</button>
+              </div>
+              <pre class="command-pre"><code id="cmd-install-text"></code></pre>
+            </div>
+
+            <div class="command-item" id="cmd-sim-item">
+              <div class="command-head">
+                <span class="command-label" data-i18n="cmdSimLabel">Offline simulator render</span>
+                <button type="button" class="copy-btn" id="copy-sim-cmd" data-i18n="copy">Copy</button>
+              </div>
+              <pre class="command-pre"><code id="cmd-sim-text"></code></pre>
+            </div>
+          </div>
+
+          <div class="artifact-block">
+            <div class="artifact-links">
+              <a id="stage-download-zip" class="btn btn-secondary" href="#" download data-i18n="downloadZip">Download ZIP</a>
+              <a id="stage-source-link" class="btn btn-ghost" href="#" target="_blank" rel="noopener noreferrer" hidden>
+                <span data-i18n="viewSource">Source Code</span>
+                <span class="ext-arrow" aria-hidden="true">&#8599;</span>
+              </a>
+            </div>
+            <div class="hash-box">
+              <div class="hash-head">
+                <span class="hash-label">ZIP SHA-256</span>
+                <button type="button" class="copy-btn copy-btn-subtle" id="copy-sha-btn" data-i18n="copy">Copy</button>
+              </div>
+              <code class="hash-value" id="stage-sha256">—</code>
+            </div>
+          </div>
+
+          <div class="config-block" id="stage-config-block" hidden>
+            <div class="section-mini-head">
+              <h2 class="section-mini-title" data-i18n="configTitle">Configuration Options</h2>
+              <code class="config-hint">--set key=value</code>
+            </div>
+            <div class="table-wrap">
+              <table class="config-table">
+                <thead>
+                  <tr>
+                    <th scope="col" data-i18n="colOption">Option</th>
+                    <th scope="col" data-i18n="colType">Type</th>
+                    <th scope="col" data-i18n="colDefault">Default</th>
+                    <th scope="col" data-i18n="colDescription">Description</th>
+                  </tr>
+                </thead>
+                <tbody id="stage-config-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="filter-section" aria-label="Catalog filters">
+      <div class="filter-top-row">
+        <div class="search-field">
+          <label class="sr-only" for="search-input" data-i18n="searchLabel">Search community apps</label>
+          <input
+            type="search"
+            id="search-input"
+            class="search-input"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Search apps by name, tag, author…"
+          >
+          <button type="button" id="search-clear" class="search-clear" hidden aria-label="Clear search">&times;</button>
+        </div>
+
+        <div class="filter-toggles" role="group" aria-label="Capability filters">
+          <button type="button" class="toggle-chip" id="toggle-offline" aria-pressed="false" data-i18n="filterOffline">Offline only</button>
+          <button type="button" class="toggle-chip" id="toggle-zerodep" aria-pressed="false" data-i18n="filterZeroDep">Zero-dep</button>
+        </div>
+
+        <p class="filter-summary" id="filter-summary" aria-live="polite"></p>
+      </div>
+
+      <div class="tag-rail" id="tag-rail" role="group" aria-label="Filter by tag"></div>
+    </section>
+
+    <section class="gallery-section" aria-label="Community apps">
+      <div class="gallery-grid" id="gallery-grid"></div>
+      <div class="empty-state" id="empty-state" hidden>
+        <p class="empty-title" data-i18n="emptyTitle">No matching screens found</p>
+        <p class="empty-hint" data-i18n="emptyHint">Try clearing a tag or broadening your search term.</p>
+        <button type="button" class="btn btn-secondary" id="reset-filters-btn" data-i18n="resetFilters">Reset filters</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <p class="footer-note" data-i18n="footerNote">
+        Static archival registry built by pixer-hub. Previews are deterministic 1872&times;1404 4-bit grayscale renders verified in CI.
+      </p>
+      <p class="footer-links">
+        <a class="text-link" href="./index.json" target="_blank" rel="noopener noreferrer">index.json</a>
+        <span aria-hidden="true">&middot;</span>
+        <a class="text-link" href="https://github.com/ChyiYaqing/PixerTool" target="_blank" rel="noopener noreferrer">PixerTool</a>
+      </p>
+    </div>
+  </footer>
+
+  <div class="modal-backdrop" id="submit-modal-backdrop" hidden>
+    <div
+      class="modal-dialog"
+      id="submit-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="submit-modal-title"
+      tabindex="-1"
+    >
+      <div class="modal-header">
+        <div>
+          <span class="modal-kicker" data-i18n="modalKicker">Community Contribution</span>
+          <h2 class="modal-title" id="submit-modal-title" data-i18n="modalTitle">Submit an App to Pixer Hub</h2>
+        </div>
+        <button type="button" class="modal-close" id="close-submit-modal" aria-label="Close dialog">&times;</button>
+      </div>
+
+      <p class="modal-intro" data-i18n="modalIntro">
+        Pixer Hub apps are plain Python modules verified offline by CI and distributed with SHA-256 trust pinning.
+      </p>
+
+      <ol class="submit-steps">
+        <li class="submit-step">
+          <div class="step-head">
+            <span class="step-num">01</span>
+            <h3 class="step-title" data-i18n="step1Title">Scaffold a new app</h3>
+          </div>
+          <p class="step-desc" data-i18n="step1Desc">Generate manifest, starter renderer, README, and license under hub/apps/.</p>
+          <div class="modal-cmd-row">
+            <pre class="command-pre"><code id="modal-cmd-1">pixer-hub new my-screen --author "Your Name"</code></pre>
+            <button type="button" class="copy-btn" data-copy-target="modal-cmd-1" data-i18n="copy">Copy</button>
+          </div>
+        </li>
+
+        <li class="submit-step">
+          <div class="step-head">
+            <span class="step-num">02</span>
+            <h3 class="step-title" data-i18n="step2Title">Validate manifest &amp; render preview</h3>
+          </div>
+          <p class="step-desc" data-i18n="step2Desc">Runs schema checks, advisory scanning, and deterministic 1872&times;1404 preview rendering.</p>
+          <div class="modal-cmd-row">
+            <pre class="command-pre"><code id="modal-cmd-2">pixer-hub check hub/apps/my-screen</code></pre>
+            <button type="button" class="copy-btn" data-copy-target="modal-cmd-2" data-i18n="copy">Copy</button>
+          </div>
+        </li>
+
+        <li class="submit-step">
+          <div class="step-head">
+            <span class="step-num">03</span>
+            <h3 class="step-title" data-i18n="step3Title">Open a Pull Request</h3>
+          </div>
+          <p class="step-desc" data-i18n="step3Desc">Commit your directory under hub/apps/my-screen and open a PR to ChyiYaqing/PixerTool. On merge, GitHub Actions packages the ZIP, generates the preview PNG, and updates this gallery.</p>
+        </li>
+      </ol>
+
+      <div class="modal-footer">
+        <a class="btn btn-primary" href="https://github.com/ChyiYaqing/PixerTool/pulls" target="_blank" rel="noopener noreferrer">
+          <span data-i18n="openPrLink">Open GitHub Repository</span>
+          <span class="ext-arrow" aria-hidden="true">&#8599;</span>
+        </a>
+        <button type="button" class="btn btn-ghost" id="dismiss-submit-modal" data-i18n="close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="sr-only" id="live-announcer" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="./catalog-data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
