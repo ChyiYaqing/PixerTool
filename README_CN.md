@@ -187,6 +187,39 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 - `frame.send(image, waveform="3", region=None, fit="cover", orientation="auto")`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
 - `frame.install_firmware(stock, slot=3, restore=False)`：用原厂 `pixer.bin` 生成补丁固件（`restore=True` 时直接用原厂固件），写入相框当前没在运行的 MCU 槽位，然后相框重启。其他镜像一律拒绝。7.8 寸相框重启后可能掉出局域网，要长按 15 秒重置并重新 `setup_wifi`。
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`：电量低于 20% 时，`show`、`clear` 和 `send` 抛出 `LowBattery`，什么都不发送。
+- `Pixer.from_env(...)` 与 `Pixer.connect(host=None, ...)`：从 `PIXER_HOST`、`PIXER_PORT`、`PIXER_FIRMWARE`、`PIXER_DITHER`、`PIXER_LOCK_WAIT`、`PIXER_MIN_BATTERY` 环境变量创建客户端，或自动在局域网中发现唯一一台相框。
+- `frame.info()`、`frame.shown_png()`、`frame.preview(image, ...)` 与 `pixer.encode_image(...)`：以 `FrameInfo` 返回连通性、电量、固件版本与本地刷新计数，读取当前屏幕的 8-bit 灰度 PNG，或在不触发硬件刷新的前提下预演编码与局部/整屏更新计划。`show()`、`send()` 与 `preview()` 统一支持文件路径、PIL 兼容图像、`RenderResult`、原始 4-bit 帧缓冲（`FRAME_BYTES`）以及内存中的 PNG、JPEG、HEIF 字节流。
+- `frame.show_text(...)`、`frame.show_card(...)`、`frame.show_dashboard(...)` 以及纯渲染函数 `pixer.render_text`、`pixer.render_card`、`pixer.render_dashboard`（配合 `TextSpec`、`CardSpec`、`DashboardSpec`、`RenderTheme`）：直接渲染 1872 × 1404 的文本、卡片与多分区看板；安装 Pillow（`pixertool[draw]`）时自动启用中英文 TrueType 排版，未安装时回退到内置零依赖 4-bit ASCII 点阵渲染器。
+
+```python
+from pixer import CardSpec, Pixer, render_card
+
+# 从环境变量创建，或自动扫描局域网中唯一的相框
+frame = Pixer.connect(firmware="partial", min_battery=20)
+info = frame.info()
+
+# 直接上屏结构化卡片与看板（后续小改动自动走局部不闪屏刷新）
+frame.show_card(
+    "构建 #42",
+    body="main 分支全部检查通过。",
+    badge="PASS",
+    items=["单元测试：123 项通过", "MCP 服务已就绪"],
+    progress=1.0,
+    footer="PixerTool",
+)
+frame.show_dashboard(
+    "早间状态",
+    sections=[
+        {"title": "电量", "value": f"{info.battery}%", "detail": info.mcu_firmware or ""},
+        {"title": "待办", "items": ["审查 PR #42", "同步相框"]},
+    ],
+)
+
+# 离线预演刷新计划并保存预览 PNG（不连接硬件）
+preview = frame.preview(render_card(CardSpec(title="Preview", body="Offline check")))
+print(preview.update)
+render_card(CardSpec(title="Preview", body="Offline check")).save_png("preview.png")
+```
 
 `pixer.draw` 是演示程序用的绘图辅助，需要 Pillow 10.1 或更新版本：`pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`。
 
@@ -217,6 +250,103 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 python3 examples/dashboard.py --host FRAME_IP --firmware partial
 python3 examples/notify.py "构建完成" "main 上的 #42 已通过"   # 在另一个终端
 ```
+
+### 通过 AI Agent 驱动相框（MCP Server）
+
+`pixer.mcp` 提供零第三方依赖的 [Model Context Protocol](https://modelcontextprotocol.io) 服务（安装后运行 `pixer-mcp`，或在源码目录直接运行 `python3 -m pixer.mcp`）。服务实现 JSON-RPC 2.0 协议（协商 `2025-03-26` 与 `2024-11-05`），默认使用 `stdio` 传输并支持可选 `http` 模式；既可连接真实相框，也可通过 `--sim-dir` 运行本地 PNG 模拟器，共享同一套局部刷新与残影清理规划逻辑。安装 `pixertool[draw]`（Pillow）可启用中文 TrueType 字体排版，未安装时自动回退到内置 ASCII 点阵渲染。
+
+刷写固件（`install_firmware`）与配网（`setup_wifi`）等高风险硬件操作仅保留在 Python SDK 与命令行中，不对外暴露为 MCP 工具。
+
+#### 在 Claude Code 中接入
+
+```bash
+# 连接真实相框
+claude mcp add pixer -e PIXER_HOST=10.1.7.102 -e PIXER_FIRMWARE=partial -e PIXER_MIN_BATTERY=20 -- python3 -m pixer.mcp
+
+# 无硬件时连接本地 PNG 模拟器
+claude mcp add pixer-sim -- python3 -m pixer.mcp --sim-dir /tmp/pixer-sim
+```
+
+#### 在 Claude Desktop、Cursor 或 Antigravity 中接入
+
+连接真实相框：
+
+```json
+{
+  "mcpServers": {
+    "pixer": {
+      "command": "pixer-mcp",
+      "env": {
+        "PIXER_HOST": "10.1.7.102",
+        "PIXER_FIRMWARE": "partial",
+        "PIXER_MIN_BATTERY": "20"
+      }
+    }
+  }
+}
+```
+
+无硬件时使用本地 PNG 模拟器目录调试：
+
+```json
+{
+  "mcpServers": {
+    "pixer-sim": {
+      "command": "python3",
+      "args": ["-m", "pixer.mcp", "--sim-dir", "/tmp/pixer-sim"]
+    }
+  }
+}
+```
+
+#### 以 HTTP 模式运行
+
+```bash
+# 仅本机回环访问（默认）
+python3 -m pixer.mcp --host 10.1.7.102 --transport http --http-host 127.0.0.1 --http-port 8765
+
+# 局域网访问（必须配置 Bearer 令牌并指定允许的主机名）
+python3 -m pixer.mcp --host 10.1.7.102 --transport http \
+  --http-host 0.0.0.0 --http-port 8765 \
+  --http-token "replace-with-ascii-secret" \
+  --http-allowed-hosts "10.1.7.50,raspberrypi.local"
+```
+
+HTTP 模式暴露 `GET /health` 与 `POST /mcp`（对 `/mcp` 的非 `POST` 请求返回 `405` 及 `Allow: POST`）。服务端会在读取请求体之前校验 `Host`、`Origin` 与 `Content-Type: application/json`（默认仅允许回环主机），并设置了 30 秒连接超时。将 `--http-host` 绑定到非回环地址时，必须通过 `--http-token` 或 `PIXER_MCP_TOKEN` 配置纯 ASCII 的 Bearer 令牌（请求 `/mcp` 需附带 `Authorization: Bearer <token>`）。由于图片工具可读取本机图片路径，请仅向可信调用方开放 `--transport http`。
+
+#### 启动参数与环境变量
+
+| 参数 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--host` | `PIXER_HOST` | 未设置 | 默认相框 IP 或主机名；使用 `--sim-dir`、`pixer_discover` 或调用时传 `host` 可省略。 |
+| `--port` | `PIXER_PORT` | `6000` | 默认相框 TCP 端口。 |
+| `--firmware` | `PIXER_FIRMWARE` | `partial` | 目标固件模式（`stock`、`waveform`、`partial`）。 |
+| `--dither` | `PIXER_DITHER` | `none` | 默认灰度量化与抖动算法。 |
+| `--min-battery` | `PIXER_MIN_BATTERY` | 未设置 | 低于该电量百分比时拒绝刷新屏幕。 |
+| `--lock-wait` | `PIXER_LOCK_WAIT` | `30` | 等待帧锁的秒数，超时返回 `FrameBusy`。 |
+| `--sim-dir` | `PIXER_SIM_DIR` | 未设置 | 启用本地 PNG 模拟器目录，不连接真实硬件。 |
+| `--transport` | — | `stdio` | 传输方式（`stdio` 或 `http`）。 |
+| `--http-host` / `--http-port` | — | `127.0.0.1` / `8765` | HTTP 模式监听地址与端口。 |
+| `--http-token` | `PIXER_MCP_TOKEN` | 未设置 | `/mcp` 鉴权 Bearer 令牌（绑定非回环地址时必填，建议使用 ASCII 字符）。 |
+| `--http-allowed-hosts` | `PIXER_MCP_ALLOWED_HOSTS` | 回环地址与监听 IP | 逗号分隔的额外允许 `Host` 与 `Origin` 主机名。 |
+
+#### 暴露的 MCP 工具、资源与提示词
+
+| 工具名 | 功能说明 |
+| --- | --- |
+| `pixer_discover` | 扫描指定 CIDR 网段（默认本机 `/24`）上开放 6000 端口的 Pixer 相框。 |
+| `pixer_status` | 查询连通性、电量、固件版本、`pillow_available` 及本地刷新计数。 |
+| `pixer_get_screen` | 读取当前屏幕元信息及可选内联 PNG 图像（`include_image`，默认 `true`）。 |
+| `pixer_show_text` | 渲染并展示排版文本（`title`、`subtitle`、`body`、`footer`、`align`、`font_size`、`invert`、`clean`、`dry_run`）。 |
+| `pixer_show_card` | 渲染并展示带边框卡片（`title`、`badge`、`body`、`items`、`progress`、`footer`、`invert`、`clean`、`dry_run`）。 |
+| `pixer_show_dashboard` | 渲染并展示 1 至 6 分区的指标与列表看板（`title`、`subtitle`、`sections`、`footer`、`invert`、`clean`、`dry_run`）。 |
+| `pixer_show_image` | 通过 `path` 或 `image_base64` 发送图片，支持 `fit`、`orientation`、`dither`、`clean` 与 `dry_run`。 |
+| `pixer_send_region` | 按指定波形（`0`–`9` 或 `d`）发送整图或 `{x, y, width, height}` 局部矩形。 |
+| `pixer_clear` | 使用原厂重画将整屏刷白并清除残影。 |
+| `pixer_plan_update` | 预演 `path`、`image_base64` 或 `text` 的差异更新计划并返回可选预览 PNG，不修改屏幕。 |
+
+- **Resources（3）**：`pixer://device/info`（`application/json`）、`pixer://device/capabilities`（`application/json`）、`pixer://screen/current`（`image/png`）。
+- **Prompts（3）**：`pixer_briefing`、`pixer_notification`、`pixer_display_note`。
 
 ### 从手机直接发照片
 

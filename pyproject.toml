@@ -17,6 +17,7 @@ draw = ["Pillow>=10.1"]  # pixer.draw
 pixer-upload = "pixer_upload:main"
 pixer-firmware = "pixer_firmware:main"
 pixer-web = "pixer_web:main"
+pixer-mcp = "pixer.mcp:main"
 
 [tool.setuptools]
 py-modules = ["pixer_upload", "pixer_firmware", "pixer_web"]
