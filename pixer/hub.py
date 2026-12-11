@@ -1968,7 +1968,7 @@ def _build_stage_assemble(
             raise SecurityError(f"preview PNG must not be a symlink: {preview_src}")
         if not preview_src.is_file():
             raise HubError(f"preview PNG missing for {manifest.id!r}: {preview_src} (run --stage render first)")
-        if preview_src.stat(follow_symlinks=False).st_size > MAX_FILE_BYTES:
+        if preview_src.lstat().st_size > MAX_FILE_BYTES:
             raise SecurityError(f"preview PNG for {manifest.id!r} exceeds MAX_FILE_BYTES ({MAX_FILE_BYTES})")
         raw_preview = preview_src.read_bytes()
         canonical_png = _validate_and_reencode_preview_png(raw_preview, manifest.orientation, manifest.id)
