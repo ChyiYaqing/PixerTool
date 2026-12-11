@@ -24,6 +24,15 @@ from .models import (
 class DataSource(abc.ABC):
     """Abstract interface for fetching AppState snapshots."""
 
+    @property
+    def city(self) -> Optional[str]:
+        """Currently configured weather city, if supported by this source."""
+        return None
+
+    def set_city(self, city: str) -> str:
+        """Update the target weather city at runtime if supported."""
+        raise NotImplementedError(f"{type(self).__name__} does not support setting city")
+
     @abc.abstractmethod
     def fetch(self, timeout: float = 3.0) -> AppState:
         """Fetch the latest AppState within the specified timeout in seconds."""
@@ -55,16 +64,37 @@ class MockDataSource(DataSource):
         self,
         states: Optional[Sequence[AppState]] = None,
         fail_on: Optional[set[int]] = None,
+        *,
+        city: str = "San Francisco",
     ) -> None:
         if states is not None and len(states) == 0:
             raise ValueError("states must be non-empty when provided")
+        cleaned_city = city.strip() if isinstance(city, str) else ""
+        if not cleaned_city:
+            raise ValueError("city must be a non-empty string")
         self._states: Optional[tuple[AppState, ...]] = (
             tuple(states) if states is not None else None
         )
         self._fail_on: set[int] = set(fail_on) if fail_on is not None else set()
+        self._city: str = cleaned_city
+        self._city_overridden: bool = False
         self._lock = threading.Lock()
         self._call_index = 0
         self._delivered = 0
+
+    @property
+    def city(self) -> str:
+        with self._lock:
+            return self._city
+
+    def set_city(self, city: str) -> str:
+        cleaned = city.strip() if isinstance(city, str) else ""
+        if not cleaned:
+            raise ValueError("city must be a non-empty string")
+        with self._lock:
+            self._city = cleaned
+            self._city_overridden = True
+        return cleaned
 
     def fetch(self, timeout: float = 3.0) -> AppState:
         if timeout <= 0:
@@ -76,12 +106,17 @@ class MockDataSource(DataSource):
                 raise RuntimeError(f"Injected MockDataSource failure on call {call_idx}")
             step = self._delivered
             self._delivered += 1
+            active_city = self._city
+            city_overridden = self._city_overridden
 
         if self._states is not None:
-            return self._states[step % len(self._states)]
-        return self._build_snapshot(step)
+            snapshot = self._states[step % len(self._states)]
+            if city_overridden:
+                return snapshot._replace(weather=snapshot.weather._replace(location=active_city))
+            return snapshot
+        return self._build_snapshot(step, active_city)
 
-    def _build_snapshot(self, step: int) -> AppState:
+    def _build_snapshot(self, step: int, city: str = "San Francisco") -> AppState:
         now = self._BASE_TIME + timedelta(minutes=step)
         revision = step + 1
 
@@ -102,7 +137,7 @@ class MockDataSource(DataSource):
         ]
         temp_c = round(base_temp + 0.1 * (step // len(self._WEATHER_CYCLE)), 1)
         weather = WeatherInfo(
-            location="San Francisco",
+            location=city,
             condition=condition,
             icon=icon,
             temp_c=temp_c,
@@ -287,21 +322,47 @@ class LocalSystemDataSource(DataSource):
         *,
         firmware_label: str = "partial",
         status_provider: Optional[Callable[[], Mapping[str, str]]] = None,
+        weather_provider: Optional[Callable[[str, float], WeatherInfo]] = None,
         overlay_path: Optional[Union[str, Path]] = None,
         clock: Optional[Callable[[], datetime]] = None,
         telemetry_provider: Optional[Callable[[], tuple[float, float, str]]] = None,
         location: str = "Local",
+        city: Optional[str] = None,
     ) -> None:
         self.firmware_label = firmware_label
         self._status_provider = status_provider
+        self._weather_provider = weather_provider
         self._overlay_path = Path(overlay_path) if overlay_path is not None else None
         self._clock = clock or (lambda: datetime.now().astimezone())
         self._telemetry_provider = telemetry_provider
+        if city is not None:
+            cleaned_city = city.strip() if isinstance(city, str) else ""
+            if not cleaned_city:
+                raise ValueError("city must be a non-empty string")
+            self._city: Optional[str] = cleaned_city
+        else:
+            self._city = None
         self._location = location
         self._lock = threading.Lock()
         self._revision = 0
         self._last_battery = 100
         self._last_firmware = firmware_label
+        self._last_weather: Optional[tuple[str, WeatherInfo]] = None
+
+    @property
+    def city(self) -> str:
+        with self._lock:
+            return self._city or self._location
+
+    def set_city(self, city: str) -> str:
+        cleaned = city.strip() if isinstance(city, str) else ""
+        if not cleaned:
+            raise ValueError("city must be a non-empty string")
+        with self._lock:
+            if self._city is None or self._city.lower() != cleaned.lower():
+                self._last_weather = None
+            self._city = cleaned
+        return cleaned
 
     def _load_overlay(self) -> dict[str, Any]:
         if self._overlay_path is None:
@@ -325,8 +386,12 @@ class LocalSystemDataSource(DataSource):
 
         overlay = self._load_overlay()
 
-        battery_pct = self._last_battery
-        firmware = self._last_firmware
+        with self._lock:
+            configured_city = self._city
+            last_weather = self._last_weather
+            battery_pct = self._last_battery
+            firmware = self._last_firmware
+
         stale = False
         if self._status_provider is not None:
             try:
@@ -358,9 +423,27 @@ class LocalSystemDataSource(DataSource):
                     )
 
         raw_weather = overlay.get("weather")
-        if isinstance(raw_weather, Mapping):
+        overlay_city = (
+            str(raw_weather.get("location", "")).strip()
+            if isinstance(raw_weather, Mapping)
+            else ""
+        )
+        effective_city = configured_city or overlay_city or self._location
+
+        weather: Optional[WeatherInfo] = None
+        new_last_weather = last_weather
+        if self._weather_provider is not None and configured_city:
+            try:
+                weather = self._weather_provider(configured_city, timeout)
+                new_last_weather = (configured_city.lower(), weather)
+            except Exception:
+                stale = True
+                if last_weather is not None and last_weather[0] == configured_city.lower():
+                    weather = last_weather[1]
+
+        if weather is None and isinstance(raw_weather, Mapping):
             weather = WeatherInfo(
-                location=str(raw_weather.get("location", self._location)),
+                location=configured_city or overlay_city or self._location,
                 condition=str(raw_weather.get("condition", "Local")),
                 icon=str(raw_weather.get("icon", "sun")),
                 temp_c=float(raw_weather.get("temp_c", 0.0)),
@@ -369,11 +452,12 @@ class LocalSystemDataSource(DataSource):
                 humidity=int(raw_weather.get("humidity", 0)),
                 wind_kmh=float(raw_weather.get("wind_kmh", 0.0)),
             )
-        else:
+
+        if weather is None:
             weather = WeatherInfo(
-                location=self._location,
-                condition="Local Telemetry",
-                icon="sun",
+                location=effective_city,
+                condition="Weather Unavailable" if stale and configured_city else "Local Telemetry",
+                icon="cloud" if stale and configured_city else "sun",
                 temp_c=0.0,
                 high_c=0.0,
                 low_c=0.0,
@@ -399,6 +483,8 @@ class LocalSystemDataSource(DataSource):
             revision = self._revision
             self._last_battery = battery_pct
             self._last_firmware = firmware
+            if self._city == configured_city:
+                self._last_weather = new_last_weather
 
         return AppState(
             timestamp_iso=now.isoformat(timespec="seconds"),
