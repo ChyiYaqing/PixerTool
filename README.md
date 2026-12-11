@@ -283,6 +283,9 @@ The package also does what `pixer_upload.py` and `pixer_firmware.py` do:
 - `frame.send(image, waveform="3", region=None, fit="cover", orientation="auto")`: the picture or a rectangle of it as given, with that waveform, without comparing it with the panel.
 - `frame.install_firmware(stock, slot=3, restore=False)`: from the stock `pixer.bin`, write the patched firmware, or with `restore=True` the stock one, to the MCU slot that the frame is not running. Any other image is refused. The frame restarts, and a 7.8" frame can drop off the LAN until a 15-second reset and `setup_wifi`.
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`: below 20%, `show`, `clear`, and `send` raise `LowBattery` and send nothing.
+- `Pixer.from_env(...)` and `Pixer.connect(host=None, ...)`: construct a client from `PIXER_HOST` / `PIXER_PORT` / `PIXER_FIRMWARE` / `PIXER_DITHER` / `PIXER_LOCK_WAIT` / `PIXER_MIN_BATTERY`, or auto-discover a single frame on the network.
+- `frame.info()`, `frame.shown_png()`, `frame.preview(image, ...)`, and `pixer.encode_image(...)`: inspect reachability, battery, firmware versions, and local update counters as `FrameInfo`, fetch the current 8-bit grayscale screen PNG, or dry-run encoding and update planning without touching the frame.
+- `frame.show_text(...)`, `frame.show_card(...)`, `frame.show_dashboard(...)` (and `pixer.render_text` / `render_card` / `render_dashboard` with `TextSpec`, `CardSpec`, `DashboardSpec`): render structured 1872 × 1404 text, card, and multi-section dashboard layouts. Uses Pillow when installed (`pixertool[draw]`) for crisp CJK/Latin typography, and falls back to a built-in zero-dependency ASCII bitmap renderer otherwise.
 
 `pixer.draw` holds the drawing helpers the demos use. It needs Pillow 10.1 or
 later: `pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`.
@@ -324,6 +327,54 @@ The dashed red box is the rectangle each update sends.
 python3 examples/dashboard.py --host FRAME_IP --firmware partial
 python3 examples/notify.py "Build passed" "#42 on main"   # in another terminal
 ```
+
+### Drive the frame from AI agents (MCP Server)
+
+`pixer.mcp` exposes a zero-dependency [Model Context Protocol](https://modelcontextprotocol.io) server (`pixer-mcp` or `python3 -m pixer.mcp`) over stdio (default) or HTTP. It works against a physical Pixer frame or in local PNG simulator mode (`--sim-dir`) with the same partial-refresh planning logic. High-risk hardware operations (`install_firmware`, `setup_wifi`) stay in the Python SDK and CLI only and are not exposed as MCP tools.
+
+Configure an MCP client (such as Claude Desktop, Cursor, or Antigravity) for a real frame:
+
+```json
+{
+  "mcpServers": {
+    "pixer": {
+      "command": "pixer-mcp",
+      "env": {
+        "PIXER_HOST": "10.1.7.102",
+        "PIXER_FIRMWARE": "partial",
+        "PIXER_MIN_BATTERY": "20"
+      }
+    }
+  }
+}
+```
+
+Or run against a local simulator directory without hardware:
+
+```json
+{
+  "mcpServers": {
+    "pixer-sim": {
+      "command": "python3",
+      "args": ["-m", "pixer.mcp", "--sim-dir", "/tmp/pixer-sim"]
+    }
+  }
+}
+```
+
+To expose the same server over HTTP (`GET /health`, `POST /mcp`):
+
+```bash
+python3 -m pixer.mcp --host 10.1.7.102 --transport http --http-host 127.0.0.1 --http-port 8765
+```
+
+HTTP mode validates `Host`, `Origin`, and `Content-Type: application/json` (loopback hosts only by default) to prevent DNS rebinding and cross-site requests. Binding `--http-host` to a non-loopback address requires a bearer token via `--http-token` or `PIXER_MCP_TOKEN` (`Authorization: Bearer <token>` on `/mcp`). When binding `0.0.0.0` or serving LAN hostnames, pass `--http-allowed-hosts 10.1.7.50,myhost.local` (or `PIXER_MCP_ALLOWED_HOSTS`) to allow those `Host` and `Origin` values. Frame lock wait defaults to 30 seconds in MCP mode (`--lock-wait` / `PIXER_LOCK_WAIT`). Because image tools can read local image paths, expose `--transport http` only to trusted callers.
+
+| Surface | Entries |
+| --- | --- |
+| Tools (10) | `pixer_discover`, `pixer_status`, `pixer_get_screen`, `pixer_show_text`, `pixer_show_card`, `pixer_show_dashboard`, `pixer_show_image`, `pixer_send_region`, `pixer_clear`, `pixer_plan_update` |
+| Resources (3) | `pixer://device/info` (`application/json`), `pixer://device/capabilities` (`application/json`), `pixer://screen/current` (`image/png`) |
+| Prompts (3) | `pixer_briefing`, `pixer_notification`, `pixer_display_note` |
 
 ### Send photos from a phone
 

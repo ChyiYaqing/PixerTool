@@ -187,6 +187,9 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 - `frame.send(image, waveform="3", region=None, fit="cover", orientation="auto")`：不和屏上画面比较，按给定波形发送整张图或其中一个矩形。
 - `frame.install_firmware(stock, slot=3, restore=False)`：用原厂 `pixer.bin` 生成补丁固件（`restore=True` 时直接用原厂固件），写入相框当前没在运行的 MCU 槽位，然后相框重启。其他镜像一律拒绝。7.8 寸相框重启后可能掉出局域网，要长按 15 秒重置并重新 `setup_wifi`。
 - `Pixer("FRAME_IP", firmware="partial", min_battery=20)`：电量低于 20% 时，`show`、`clear` 和 `send` 抛出 `LowBattery`，什么都不发送。
+- `Pixer.from_env(...)` 与 `Pixer.connect(host=None, ...)`：从 `PIXER_HOST` / `PIXER_PORT` / `PIXER_FIRMWARE` / `PIXER_DITHER` / `PIXER_LOCK_WAIT` / `PIXER_MIN_BATTERY` 环境变量创建客户端，或自动在局域网中发现唯一一台相框。
+- `frame.info()`、`frame.shown_png()`、`frame.preview(image, ...)` 与 `pixer.encode_image(...)`：以 `FrameInfo` 返回连通性、电量、固件版本与本地刷新计数，读取当前屏幕的 8-bit 灰度 PNG，或在不触发硬件刷新的前提下预演编码与局部/整屏更新计划。
+- `frame.show_text(...)`、`frame.show_card(...)`、`frame.show_dashboard(...)`（以及 `pixer.render_text` / `render_card` / `render_dashboard` 搭配 `TextSpec` / `CardSpec` / `DashboardSpec`）：直接渲染 1872 × 1404 的文本、卡片与多分区看板；安装 Pillow（`pixertool[draw]`）时自动启用中英文字体排版，未安装时回退到内置零依赖 ASCII 点阵渲染器。
 
 `pixer.draw` 是演示程序用的绘图辅助，需要 Pillow 10.1 或更新版本：`pip install "pixertool[draw] @ git+https://github.com/ChyiYaqing/PixerTool"`。
 
@@ -217,6 +220,54 @@ frame.show(image, clean=True)  # 原厂重画：先填白，再闪屏
 python3 examples/dashboard.py --host FRAME_IP --firmware partial
 python3 examples/notify.py "构建完成" "main 上的 #42 已通过"   # 在另一个终端
 ```
+
+### 通过 AI Agent 驱动相框（MCP Server）
+
+`pixer.mcp` 提供零第三方依赖的 [Model Context Protocol](https://modelcontextprotocol.io) 服务（`pixer-mcp` 或 `python3 -m pixer.mcp`），默认使用 stdio 传输并支持可选 HTTP 模式。服务既可连接真实相框，也可通过 `--sim-dir` 运行本地 PNG 模拟器，共享同一套局部/整屏刷新规划逻辑。刷写固件（`install_firmware`）与配网（`setup_wifi`）等高风险硬件操作仅保留在 Python SDK 与命令行中，不对外暴露为 MCP 工具。
+
+在支持 MCP 的客户端（如 Claude Desktop、Cursor 或 Antigravity）中连接真实相框：
+
+```json
+{
+  "mcpServers": {
+    "pixer": {
+      "command": "pixer-mcp",
+      "env": {
+        "PIXER_HOST": "10.1.7.102",
+        "PIXER_FIRMWARE": "partial",
+        "PIXER_MIN_BATTERY": "20"
+      }
+    }
+  }
+}
+```
+
+无硬件时使用本地 PNG 模拟器目录调试：
+
+```json
+{
+  "mcpServers": {
+    "pixer-sim": {
+      "command": "python3",
+      "args": ["-m", "pixer.mcp", "--sim-dir", "/tmp/pixer-sim"]
+    }
+  }
+}
+```
+
+以 HTTP 模式运行（提供 `GET /health` 与 `POST /mcp`）：
+
+```bash
+python3 -m pixer.mcp --host 10.1.7.102 --transport http --http-host 127.0.0.1 --http-port 8765
+```
+
+HTTP 模式会校验 `Host`、`Origin` 与 `Content-Type: application/json`（默认仅允许回环主机），以防御 DNS 重绑定与跨站请求。将 `--http-host` 绑定到非回环地址时，必须通过 `--http-token` 或 `PIXER_MCP_TOKEN` 配置 Bearer 令牌（请求 `/mcp` 需附带 `Authorization: Bearer <token>`）。绑定 `0.0.0.0` 或通过局域网地址访问时，需使用 `--http-allowed-hosts 10.1.7.50,myhost.local`（或 `PIXER_MCP_ALLOWED_HOSTS`）将客户端访问的主机名加入允许名单。MCP 模式下帧锁等待默认 30 秒，可通过 `--lock-wait` 或 `PIXER_LOCK_WAIT` 调整。由于图片工具可读取本机图片路径，请仅向可信调用方开放 `--transport http`。
+
+| 能力面 | 包含项 |
+| --- | --- |
+| Tools（10） | `pixer_discover`、`pixer_status`、`pixer_get_screen`、`pixer_show_text`、`pixer_show_card`、`pixer_show_dashboard`、`pixer_show_image`、`pixer_send_region`、`pixer_clear`、`pixer_plan_update` |
+| Resources（3） | `pixer://device/info`（`application/json`）、`pixer://device/capabilities`（`application/json`）、`pixer://screen/current`（`image/png`） |
+| Prompts（3） | `pixer_briefing`、`pixer_notification`、`pixer_display_note` |
 
 ### 从手机直接发照片
 
