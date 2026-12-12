@@ -1,9 +1,13 @@
 # Month Calendar · 山水月历
 
-A monthly wall calendar for the 1872 × 1404 Pixer frame. The large number is
-today's date. Find the same day in the black circle below. Weekends use softer
-ink; faint dates belong to the previous or next month. The rows expand or
-contract to fit four, five or six weeks.
+A print-style monthly wall calendar for the 1872 × 1404 Pixer frame. The
+header names the month and today's date; the double-ring seal marks today in
+the grid. Weekend labels are shaded and adjacent-month dates use lighter
+ink. Four-, five-, and six-week months fill the same panel area.
+
+The page is drawn at native resolution, not enlarged from a smaller bitmap:
+the main rules are 3 px, the grid and engraved detail use 2 px strokes, and
+the type outlines use subpixel coverage resolved to the panel's 16 gray levels.
 
 | English | 中文 |
 | --- | --- |
@@ -40,5 +44,20 @@ a scheduler; if using cron, schedule it according to the host's time zone.
 | `week_start` | `monday` | `monday` or `sunday` |
 | `language` | `en` | `en` or `zh` |
 
-No network, personal calendar access, Pillow or system fonts. The app draws
-its own lettering and a mountain range seeded by the month number.
+## Rendering and type
+
+No network, personal calendar access, Pillow, or system fonts at runtime.
+The app draws the monthly engraving and typesets the calendar offline.
+The bundled `ink-type.json` contains only the outlines the calendar uses:
+Lora Regular and Bold (3.008), DM Mono Regular (1.000), and Noto Serif CJK SC
+Regular (2.003). The outlines are distributed under the
+[SIL Open Font License 1.1](FONT-LICENSE.txt); the app code is [MIT](LICENSE).
+
+To regenerate the outlines, provide the font files and run the developer
+script with FontTools installed. FontTools is not needed to install or run
+the app.
+
+```sh
+python3 hub/apps/month-calendar/make_type.py Lora-Regular.ttf Lora-Bold.ttf \
+  DMMono-Regular.ttf NotoSerifCJK-Regular.ttc
+```

@@ -35,14 +35,24 @@ class MonthCalendarTests(unittest.TestCase):
                 pixels = unpack_4bit(frame, PANEL_WIDTH, PANEL_HEIGHT)
                 marked = []
                 for r in range(rows):
-                    cy = 486 + round((r + 0.5) * 870 / rows)
+                    cy = 444 + (874 * r // rows + 874 * (r + 1) // rows) // 2
                     for c in range(7):
-                        cx = 192 + c * 248
+                        cx = 84 + (1704 * c // 7 + 1704 * (c + 1) // 7) // 2
                         ink = sum(pixels.count(b"\x00", y * PANEL_WIDTH + cx - 50, y * PANEL_WIDTH + cx + 50)
                                   for y in range(cy - 50, cy + 50))
                         if ink > 5000:
                             marked.append((r, c))
                 self.assertEqual(marked, [expected])
+
+    def test_long_headline_leaves_clear_space_before_engraving(self):
+        # English's longest printed month and a three-glyph Chinese month.
+        for instant, language in (("2026-09-17T12:00:00+00:00", "en"),
+                                  ("2026-12-16T12:00:00+00:00", "zh")):
+            with self.subTest(language=language):
+                pixels = unpack_4bit(render(instant, language=language), PANEL_WIDTH, PANEL_HEIGHT)
+                for y in range(110, 350):
+                    where = y * PANEL_WIDTH
+                    self.assertEqual(pixels[where + 850:where + 875], bytes([15]) * 25)
 
     def test_local_midnight_advances_year(self):
         try:
