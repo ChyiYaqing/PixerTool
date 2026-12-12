@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "month-calendar",
+  "name": "Month Calendar",
+  "version": "1.0.0",
+  "summary": "A monthly wall calendar with today's date, ink mountains and Chinese or English labels.",
+  "description": "A full month on one screen. Today's date stands out in black, weekends use softer ink and adjacent months fade into the margins. The landscape changes each month. Choose an IANA time zone and start the week on Monday or Sunday. Drawn offline without external fonts or Pillow.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 60,
+  "preview_at": "2026-12-16T04:00:00Z",
+  "config": [
+    {
+      "name": "timezone",
+      "type": "string",
+      "default": "UTC",
+      "help": "UTC or an IANA time zone such as Asia/Shanghai or America/New_York."
+    },
+    {
+      "name": "week_start",
+      "type": "string",
+      "default": "monday",
+      "help": "First column of the calendar: monday or sunday."
+    },
+    {
+      "name": "language",
+      "type": "string",
+      "default": "en",
+      "help": "Use en for English or zh for Chinese."
+    }
+  ],
+  "tags": ["calendar", "date", "offline", "landscape"]
+}
