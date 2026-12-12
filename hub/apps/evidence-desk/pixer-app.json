@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "evidence-desk",
+  "name": "Evidence Desk · 证据桌",
+  "version": "1.0.0",
+  "summary": "Review a claim against matched screenshot details, before/after test results and explicitly unverified items.",
+  "description": "One offline proof sheet per review. Supply a small review.json in the Hub data directory. Optionally bind a pair of local PNGs to the report by SHA-256 and select a common pixel crop. Without images the sheet expands the test comparison. No agent access, test execution or network. The gallery uses synthetic data.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": null,
+  "preview_at": "2026-10-18T09:40:00Z",
+  "config": [
+    {
+      "name": "language",
+      "type": "string",
+      "default": "auto",
+      "help": "Sheet labels: zh, en, or auto (Chinese with a local CJK font, otherwise English). Report text is never translated."
+    }
+  ],
+  "tags": ["review", "testing", "offline", "developer"]
+}
