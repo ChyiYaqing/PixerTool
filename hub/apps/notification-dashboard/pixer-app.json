@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "notification-dashboard",
+  "name": "Notification Dashboard",
+  "version": "1.0.0",
+  "summary": "A clock with the latest notification your scripts queued, and how many arrived today.",
+  "description": "Shows the date and time across the top and, below, the newest notification from a local queue file: its title, time and up to four lines of body, plus today's count. Scripts add notifications with the bundled notify.py helper, which appends one JSON line to the queue (by default ~/.cache/pixer/notes.jsonl). Reads only that file; no network.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "notes_file",
+      "type": "string",
+      "default": "~/.cache/pixer/notes.jsonl",
+      "help": "Queue file notify.py writes; ~ expands to your home directory."
+    }
+  ],
+  "tags": [
+    "notifications",
+    "clock",
+    "dashboard"
+  ]
+}

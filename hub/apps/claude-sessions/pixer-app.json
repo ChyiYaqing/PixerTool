@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "claude-sessions",
+  "name": "Claude Code Sessions",
+  "version": "1.0.0",
+  "summary": "Follow one Claude Code session step by step: each prompt, tool call and reply, with your other sessions above.",
+  "description": "Reads the Claude Code transcripts on the computer running pixer-hub. Sessions whose transcript changed in the last ten minutes are listed with their state (thinking, running a tool, or waiting for you), project, title and last activity. One of them is followed below: a line per prompt, tool call and reply, failed tools marked, appended to a page that turns when full. The followed session stays while it works; otherwise the latest working session is followed. Reads only local transcript files; no network.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "projects",
+      "type": "string",
+      "default": "~/.claude/projects",
+      "help": "Claude Code transcripts folder; ~ expands to your home directory."
+    }
+  ],
+  "tags": [
+    "ai",
+    "claude",
+    "developer",
+    "monitor"
+  ]
+}

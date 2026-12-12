@@ -1,0 +1,21 @@
+{
+  "aircraft": [
+    {"hex": "86d4a1", "flight": "JAL6    ", "t": "B789", "lat": 35.680, "lon": 140.430, "alt_baro": 2400, "gs": 152, "track": 337},
+    {"hex": "84b2c3", "flight": "ANA10   ", "t": "B788", "lat": 35.420, "lon": 140.580, "alt_baro": 8000, "gs": 248, "track": 320},
+    {"hex": "8467e2", "flight": "APJ151  ", "t": "A320", "lat": 35.850, "lon": 140.340, "alt_baro": 4500, "gs": 221, "track": 340},
+    {"hex": "86e780", "flight": "JJP501  ", "t": "A320", "lat": 36.050, "lon": 140.200, "alt_baro": 11000, "gs": 302, "track": 300},
+    {"hex": "a1b2c3", "flight": "UAL32   ", "t": "B789", "lat": 35.980, "lon": 140.620, "alt_baro": 15000, "gs": 341, "track": 45},
+    {"hex": "780a1b", "flight": "CPA521  ", "t": "A359", "lat": 35.450, "lon": 140.050, "alt_baro": 9000, "gs": 262, "track": 30},
+    {"hex": "71be12", "flight": "KAL703  ", "t": "B77W", "lat": 35.300, "lon": 140.150, "alt_baro": 12000, "gs": 291, "track": 60},
+    {"hex": "899012", "flight": "EVA198  ", "t": "A321", "lat": 35.250, "lon": 140.650, "alt_baro": 16000, "gs": 318, "track": 10},
+    {"hex": "86d002", "flight": "NCA8    ", "t": "B748", "lat": 36.200, "lon": 140.500, "alt_baro": 21000, "gs": 382, "track": 20},
+    {"hex": "86c4e5", "flight": "SKY723  ", "t": "B738", "lat": 35.600, "lon": 139.800, "alt_baro": 35000, "gs": 452, "track": 260},
+    {"hex": "86e1a2", "flight": "ANA241  ", "t": "B763", "lat": 35.480, "lon": 139.850, "alt_baro": 6000, "gs": 233, "track": 200},
+    {"hex": "86d9f0", "flight": "JAL917  ", "t": "A35K", "lat": 35.660, "lon": 140.020, "alt_baro": 9500, "gs": 284, "track": 150},
+    {"hex": "3c6754", "flight": "DLH714  ", "t": "B748", "lat": 36.300, "lon": 140.100, "alt_baro": 24000, "gs": 408, "track": 200},
+    {"hex": "7804b5", "flight": "CES523  ", "t": "A333", "lat": 35.850, "lon": 140.950, "alt_baro": 26000, "gs": 431, "track": 250},
+    {"hex": "06a0d2", "flight": "QTR806  ", "t": "B77W", "lat": 36.100, "lon": 139.850, "alt_baro": 18000, "gs": 362, "track": 120},
+    {"hex": "86e3a4", "flight": "ADO15   ", "t": "B738", "lat": 35.360, "lon": 139.850, "alt_baro": 7000, "gs": 245, "track": 340},
+    {"hex": "86d4b7", "flight": "JAL7    ", "t": "B789", "lat": 35.770, "lon": 140.385, "alt_baro": "ground", "gs": 12, "track": 160}
+  ]
+}

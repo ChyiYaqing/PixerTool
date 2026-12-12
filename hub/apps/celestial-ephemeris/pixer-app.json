@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "celestial-ephemeris",
+  "name": "Celestial Ephemeris",
+  "version": "1.0.0",
+  "summary": "Engraved astronomical almanac: shaded 3D Moon, live starfield, solar altitude curve, and the Chinese solar terms.",
+  "description": "A museum-plate almanac computed offline from the clock with Meeus ephemeris formulas. The left plate shows a physically shaded lunar sphere in the current phase, the bright stars above your horizon, and an ecliptic compass with the Sun's longitude. The right column shows a tabular clock, the current and next of the 24 Chinese solar terms, the day's solar altitude curve with sunrise, noon, and sunset, lunar age, illumination, Earth-Moon distance, and a seven-day phase strip. The left plate changes only on the hour, so minute refreshes on partial firmware stay small and flash-free.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [
+    "pillow"
+  ],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1,
+  "preview_at": "2026-12-19T06:30:00Z",
+  "config": [
+    {
+      "name": "latitude",
+      "type": "number",
+      "default": 35.6762,
+      "help": "Observer latitude in degrees, north positive (-90 to 90)."
+    },
+    {
+      "name": "longitude",
+      "type": "number",
+      "default": 139.6503,
+      "help": "Observer longitude in degrees, east positive (-180 to 180)."
+    },
+    {
+      "name": "location",
+      "type": "string",
+      "default": "TOKYO",
+      "help": "Place name shown above the clock."
+    },
+    {
+      "name": "utc_offset_hours",
+      "type": "number",
+      "default": 9,
+      "help": "Local time offset from UTC in hours, used for the clock, date, sunrise, and sunset. Fixed offset, no daylight saving."
+    },
+    {
+      "name": "dither",
+      "type": "string",
+      "default": "bayer",
+      "help": "Gray dithering for the 16-level panel: bayer (what the design targets), none, app, floyd-steinberg, or atkinson."
+    }
+  ],
+  "tags": [
+    "astronomy",
+    "moon",
+    "clock",
+    "calendar",
+    "offline"
+  ]
+}
