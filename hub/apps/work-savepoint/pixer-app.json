@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "work-savepoint",
+  "name": "Work Savepoint · 工作存档键",
+  "version": "1.0.0",
+  "summary": "Pin one next action on paper and pass the exact same checkpoint to another person or coding agent.",
+  "description": "Save one local handoff from JSON on stdin with the bundled CLI. See the next step, last verified result, blocker, references and an optional public commit QR. Resume by matching the short ID on the display. Nothing scans sessions, executes pasted commands, opens links or contacts a service.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": null,
+  "preview_at": "2026-06-15T09:42:00Z",
+  "config": [],
+  "tags": ["developer", "productivity", "agents", "offline"]
+}
