@@ -1,0 +1,12 @@
+{
+  "project": "松果笔记",
+  "ref": "fix/offline-drafts  ·  61de91f",
+  "next": "重试时沿用原来的草稿 ID。",
+  "verified": "断网后正文仍在，12 条离线用例全部通过。",
+  "blocker": "服务端已保存，但回执丢失后，重试会生成两份草稿。",
+  "evidence": [
+    "drafts/sync.go:84  ·  pushDraft()",
+    "go test ./drafts -run TestLostAck -count=2"
+  ],
+  "public_commit": "https://example.com/pine/notes/commit/61de91faa1082d4e4c7c17b696a04b021695923d"
+}
