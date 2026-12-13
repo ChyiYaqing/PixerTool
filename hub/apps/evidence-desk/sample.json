@@ -1,0 +1,14 @@
+{
+  "demo": true,
+  "recorded_at": "2026-10-18T09:40:00Z",
+  "claim": "Retries no longer duplicate an order",
+  "before": "build-71",
+  "after": "build-72",
+  "checks": [
+    {"name": "Retry on timeout", "before": "fail", "after": "pass", "observed": ["2 orders", "1 order"]},
+    {"name": "Two clients, one key", "before": "fail", "after": "pass", "observed": ["2 orders", "1 order"]},
+    {"name": "New order key", "before": "pass", "after": "pass", "observed": ["1 new order", "1 new order"]},
+    {"name": "Delayed retry", "before": "skip", "after": "fail", "observed": ["Not run", "2 orders after 1 h"]}
+  ],
+  "unverified": ["Retry after a server restart", "Compatibility with older clients"]
+}
