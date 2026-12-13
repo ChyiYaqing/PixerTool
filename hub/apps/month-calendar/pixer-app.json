@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "month-calendar",
+  "name": "Month Calendar",
+  "version": "1.0.0",
+  "summary": "A print-style monthly calendar with an engraved landscape and Chinese or English labels.",
+  "description": "A print-style month grid with proportional type, a date seal and a native-resolution mountain engraving. Today's date stands out, weekends use softer ink and adjacent dates are lighter. Choose an IANA time zone and start the week on Monday or Sunday. Renders offline from bundled outlines without system fonts or Pillow.",
+  "author": "Pixer Community",
+  "license": "MIT AND OFL-1.1",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 60,
+  "preview_at": "2026-12-16T04:00:00Z",
+  "config": [
+    {
+      "name": "timezone",
+      "type": "string",
+      "default": "UTC",
+      "help": "UTC or an IANA time zone such as Asia/Shanghai or America/New_York."
+    },
+    {
+      "name": "week_start",
+      "type": "string",
+      "default": "monday",
+      "help": "First column of the calendar: monday or sunday."
+    },
+    {
+      "name": "language",
+      "type": "string",
+      "default": "en",
+      "help": "Use en for English or zh for Chinese."
+    }
+  ],
+  "tags": ["calendar", "date", "offline", "landscape"]
+}
