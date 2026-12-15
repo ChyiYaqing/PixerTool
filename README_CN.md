@@ -205,6 +205,7 @@ rendered.save_png("preview.png")
 | `Pixer(host, port=6000, *, firmware, dither="none", lock_wait=300.0, full_after=1800.0, full_every=None, min_battery=None)` | 核心硬件客户端。 |
 | `Pixer.from_env(...)` / `Pixer.connect(host=None, ...)` | 从 `PIXER_*` 环境变量构造客户端，或自动扫描局域网中唯一相框。 |
 | `frame.show(image, *, clean=False, flash=True, fit="cover", orientation="auto")` | 智能差异上传，返回 `Update(kind, region, waveform, sent)`。 |
+| `frame.show_regions(image, *, clean=False, flash=True, fit="cover", orientation="auto")` | 在 `partial` 固件上分块发送分散的改动，按发送顺序返回 `Update` 元组。每块至少 5 KiB，单独等待确认。画面未变时返回一条 `none`。Hub 的 `run` 和 `cron` 可加 `--multi-region` 启用。 |
 | `frame.show_text(...)` / `show_card(...)` / `show_dashboard(...)` | 渲染并展示 1872 × 1404 的文本、卡片或 1 至 6 分区看板。 |
 | `frame.send(image, *, waveform, region=None, fit="cover", orientation="auto")` / `frame.clear()` | 指定波形/区域直发，或执行原厂整屏刷白。 |
 | `frame.preview(image, *, clean=False, flash=True, ...)` / `frame.shown_png()` / `frame.info()` | 离线预演 `PreviewResult`、导出当前屏幕 PNG 字节，以及获取强类型 `FrameInfo`。 |

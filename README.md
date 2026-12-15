@@ -205,6 +205,7 @@ Key SDK APIs:
 | `Pixer(host, port=6000, *, firmware, dither="none", lock_wait=300.0, full_after=1800.0, full_every=None, min_battery=None)` | Main hardware client. |
 | `Pixer.from_env(...)` / `Pixer.connect(host=None, ...)` | Build a client from `PIXER_*` env vars or auto-discover a single frame on the LAN. |
 | `frame.show(image, *, clean=False, flash=True, fit="cover", orientation="auto")` | Smart diff upload returning `Update(kind, region, waveform, sent)`. |
+| `frame.show_regions(image, *, clean=False, flash=True, fit="cover", orientation="auto")` | Sends sparse changes separately on `partial` firmware. Returns a tuple of `Update` records in transfer order, or one `none` record when unchanged. Each region needs at least 5 KiB and its own acknowledgement. Enable with `--multi-region` in Hub `run` and `cron`. |
 | `frame.show_text(...)` / `show_card(...)` / `show_dashboard(...)` | Render and display structured 1872 x 1404 text, card, or 1-to-6-section dashboard layouts. |
 | `frame.send(image, *, waveform, region=None, fit="cover", orientation="auto")` / `frame.clear()` | Explicit waveform/region upload or stock white-fill clear. |
 | `frame.preview(image, *, clean=False, flash=True, ...)` / `frame.shown_png()` / `frame.info()` | Dry-run `PreviewResult`, current screen PNG bytes, and typed `FrameInfo` snapshot. |

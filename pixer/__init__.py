@@ -13,6 +13,7 @@ version either way:
 - "waveform": pixer_firmware.py's patch; the whole panel travels.
 - "partial": the same patch with partial loads; a local change travels as one
   rectangle around it, grown to 16-pixel columns and whole 1 KiB blocks.
+  show_regions() can send separated changes as several smaller rectangles.
 
 On the patched firmware, a local change redraws without a flash. A new
 picture redraws with one flash (waveform 2), because the flash-free waveform
@@ -68,6 +69,7 @@ from typing import Mapping, NamedTuple, Optional, Sequence, Union
 
 import pixer_firmware as _firmware
 import pixer_upload as _pixer
+from pixer._regions import split_regions as _split_regions
 from pixer.render import (
     CardSpec,
     DashboardSection,
@@ -277,6 +279,14 @@ def plan(
             return Update("full", None, FAST, len(current))
         return Update("region", region, FAST, region.width * region.height // 2)
     return Update("full", None, FAST, len(current))
+
+
+def _region_updates(previous: Optional[bytes], current: bytes, firmware: str, update: Update) -> tuple[Update, ...]:
+    if previous is not None and firmware == "partial" and update.waveform == FAST:
+        areas = _split_regions(previous, current, update.sent)
+        if areas:
+            return tuple(Update("region", area, FAST, area.width * area.height // 2) for area in areas)
+    return (update,)
 
 
 def _refresh_due(
@@ -746,12 +756,28 @@ class Pixer:
                 raise ValueError("clean redraws always flash")
             if self.firmware == "stock":
                 raise ValueError("stock firmware always flashes; pass flash=True")
-        return self._upload(*self._frame(image, fit, orientation), clean=clean, flash=flash)
+        return self._upload(*self._frame(image, fit, orientation), clean=clean, flash=flash)[0]
+
+    def show_regions(
+        self,
+        image: Union[str, Path, object],
+        *,
+        clean: bool = False,
+        flash: bool = True,
+        fit: str = "cover",
+        orientation: str = "auto",
+    ) -> tuple[Update, ...]:
+        """Like show(), splitting sparse partial updates without increasing pixel bytes.
+
+        Return the individual transfers in order, or one "none" update for no change.
+        Flash and clean redraws always keep their original full-panel plan.
+        """
+        return self._upload(*self._frame(image, fit, orientation), clean=clean, flash=flash, multi_region=True)
 
     def clear(self) -> Update:
         """Turn the whole panel white with the stock redraw, kept as the shown picture like show(..., clean=True)."""
         white = b"\xff" * (PANEL[0] * PANEL[1] // 2)  # level 15, white, in both pixels of every byte
-        return self._upload(white, *PANEL, Update("full", None, CLEAN, len(white)))
+        return self._upload(white, *PANEL, Update("full", None, CLEAN, len(white)))[0]
 
     def send(
         self,
@@ -788,9 +814,9 @@ class Pixer:
                 raise ValueError("a region needs x and y from 0, and a width and height from 1")
         current, width, height = self._frame(image, fit, orientation)
         if region is None:
-            return self._upload(current, width, height, Update("full", None, waveform, len(current)))
+            return self._upload(current, width, height, Update("full", None, waveform, len(current)))[0]
         area = _pixer.panel_region(Region(*region), width, height)
-        return self._upload(current, width, height, Update("region", area, waveform, area.width * area.height // 2))
+        return self._upload(current, width, height, Update("region", area, waveform, area.width * area.height // 2))[0]
 
     def install_firmware(self, stock: bytes, *, slot: int, restore: bool = False) -> None:
         """Write the patched firmware, made from stock, to MCU slot 2 or 3, and restart the frame into it.
@@ -836,7 +862,8 @@ class Pixer:
         update: Optional[Update] = None,
         clean: bool = False,
         flash: bool = True,
-    ) -> Update:
+        multi_region: bool = False,
+    ) -> tuple[Update, ...]:
         """Send update, or with none the change show plans; then keep current as the shown picture, but not after send's rectangle."""
         planned = update is None
         frame = _pixer.frame_id(self.host, self.port)
@@ -846,26 +873,32 @@ class Pixer:
                 shown = shown_frame(frame)
                 update = self._plan_for_shown(shown, current, clean, flash=flash)
                 if update.kind == "none":
-                    return update
+                    return (update,)
+            updates = (update,)
+            if multi_region and shown is not None:
+                updates = _region_updates(shown.picture, current, self.firmware, update)
             self._check_battery()
-            data = current if update.region is None else _pixer.region_bytes(current, update.region)
-            _pixer.upload_payload(
-                data,
-                self.host,
-                self.port,
-                progress_stream=io.StringIO(),
-                waveform=update.waveform,
-                region=update.region,
-            )
+            # One lock for the whole batch. upload_payload invalidates the old
+            # cache before sending; publish the new frame only after every ACK.
+            for part in updates:
+                data = current if part.region is None else _pixer.region_bytes(current, part.region)
+                _pixer.upload_payload(
+                    data,
+                    self.host,
+                    self.port,
+                    progress_stream=io.StringIO(),
+                    waveform=part.waveform,
+                    region=part.region,
+                )
             if update.waveform in (REPLACE, CLEAN):
                 notes = {"full-at": repr(time.time()), "fast": "0"}
             elif planned and shown is not None and shown.full_at is not None:  # FAST keeps prior flash timestamp when known
-                notes = {"full-at": repr(shown.full_at), "fast": str(shown.fast + 1)}
+                notes = {"full-at": repr(shown.full_at), "fast": str(shown.fast + len(updates))}
             else:  # not counting: send's other waveforms, or show with no limits on a picture from another upload
                 notes = None
             if planned or update.region is None:  # after send's rectangle, the rest of the panel is not known
                 _pixer.remember_shown(current, width, height, frame, notes)
-        return update
+        return updates
 
     def _check_battery(self) -> None:
         """Raise LowBattery below min_battery, reading the battery at most every BATTERY_REUSE seconds."""
