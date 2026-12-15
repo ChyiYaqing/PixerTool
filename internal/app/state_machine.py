@@ -7,6 +7,7 @@ or UI drawing primitives directly.
 
 from __future__ import annotations
 
+import math
 import queue
 import threading
 import time
@@ -57,6 +58,7 @@ class AppController:
         data_sync: DataSyncService,
         *,
         full_refresh_after: Optional[float] = None,
+        page_interval: float = 0.0,
         resilient_flushes: bool = False,
         on_flush_error: Optional[Callable[[Exception], None]] = None,
         monotonic_fn: Callable[[], float] = time.monotonic,
@@ -65,11 +67,15 @@ class AppController:
             raise ValueError("pages must contain at least one Page")
         if full_refresh_after is not None and full_refresh_after <= 0:
             raise ValueError("full_refresh_after must be positive or None")
+        if not math.isfinite(page_interval) or page_interval < 0:
+            raise ValueError("page_interval must be finite and non-negative")
 
         self._renderer: DisplayRenderer = renderer
         self._pages: tuple[Page, ...] = tuple(pages)
         self._data_sync: DataSyncService = data_sync
         self._full_refresh_after: Optional[float] = full_refresh_after
+        self._page_interval = page_interval if len(pages) > 1 else 0.0
+        self._next_page_at: Optional[float] = None
         self._resilient_flushes: bool = resilient_flushes
         self._on_flush_error: Optional[Callable[[Exception], None]] = on_flush_error
         self._monotonic: Callable[[], float] = monotonic_fn
@@ -184,12 +190,18 @@ class AppController:
         elapsed = self._monotonic() - self._last_full_flush_at
         return elapsed < 0 or elapsed >= self._full_refresh_after
 
-    def _flush_full_locked(self, state: AppState) -> FlushResult:
-        page = self._pages[self._current_page_index]
-        buf = page.render(state)
+    def _flush_full_locked(self, state: AppState, *, page_index: Optional[int] = None) -> FlushResult:
+        idx = self._current_page_index if page_index is None else page_index
+        buf = self._pages[idx].render(state)
+        try:
+            result = self._renderer.FlushFull(buf)
+        finally:
+            # Give each page its full dwell time and avoid rapid retries on low battery.
+            if page_index is not None and self._page_interval:
+                self._next_page_at = self._monotonic() + self._page_interval
+        self._current_page_index = idx
         self._last_frame = buf
-        result = self._renderer.FlushFull(buf)
-        self._partial_counts[self._current_page_index] = 0
+        self._partial_counts[idx] = 0
         self._last_full_flush_at = self._monotonic()
         self._last_state = state
         self._last_error = None
@@ -203,7 +215,7 @@ class AppController:
             self._stopped = False
             self._renderer.Init()
             state = self._data_sync.sync_once()
-            return self._flush_full_locked(state)
+            return self._flush_full_locked(state, page_index=self._current_page_index)
 
     def stop(self) -> None:
         """Signal shutdown and release data-sync and renderer resources idempotently."""
@@ -259,9 +271,8 @@ class AppController:
         with self._lock:
             if not (0 <= index < len(self._pages)):
                 raise IndexError(f"page index {index} out of range (0..{len(self._pages) - 1})")
-            self._current_page_index = index
             state = self._last_state if self._last_state is not None else self._data_sync.current()
-            return self._flush_full_locked(state)
+            return self._flush_full_locked(state, page_index=index)
 
     def handle_set_city(self, city: str) -> Optional[FlushResult]:
         """Update the weather city on the data source, sync immediately, and refresh."""
@@ -286,11 +297,9 @@ class AppController:
                 return None
 
             if event is KeyEvent.NEXT_PAGE:
-                self._current_page_index = (self._current_page_index + 1) % len(self._pages)
+                return self.handle_goto_page((self._current_page_index + 1) % len(self._pages))
             elif event is KeyEvent.PREV_PAGE:
-                self._current_page_index = (self._current_page_index - 1) % len(self._pages)
-            elif event is KeyEvent.REFRESH_FULL:
-                pass
+                return self.handle_goto_page((self._current_page_index - 1) % len(self._pages))
 
             state = self._last_state if self._last_state is not None else self._data_sync.current()
             return self._flush_full_locked(state)
@@ -320,14 +329,17 @@ class AppController:
         self._events.put((_EVENT_DATA, state))
 
     def step(self, timeout: float = 0.1) -> Optional[FlushResult]:
-        """Dequeue and process at most one pending event, waiting up to ``timeout`` seconds."""
+        """Wait for a queued event or the next page deadline, whichever comes first."""
+        with self._lock:
+            if self._next_page_at is not None:
+                timeout = min(timeout, self._next_page_at - self._monotonic())
         try:
             if timeout <= 0:
                 kind, payload = self._events.get_nowait()
             else:
                 kind, payload = self._events.get(timeout=timeout)
         except queue.Empty:
-            return None
+            kind, payload = None, None
 
         try:
             if kind == _EVENT_KEY:
@@ -336,8 +348,17 @@ class AppController:
                 return self.handle_goto_page(payload)
             if kind == _EVENT_CITY:
                 return self.handle_set_city(payload)
-            if kind == _EVENT_DATA:
-                return self.handle_data_update(payload)
+            with self._lock:
+                if self._stop_event.is_set():
+                    return None
+                if self._next_page_at is not None and self._monotonic() >= self._next_page_at:
+                    # Combine a coincident data update and page change into a single flush.
+                    state = payload if kind == _EVENT_DATA else self._last_state
+                    if state is not None:
+                        idx = (self._current_page_index + 1) % len(self._pages)
+                        return self._flush_full_locked(state, page_index=idx)
+                if kind == _EVENT_DATA:
+                    return self.handle_data_update(payload)
             return None
         except (PixerError, NotImplementedError) as exc:
             if not self._resilient_flushes:
@@ -348,7 +369,8 @@ class AppController:
                 self._on_flush_error(exc)
             return None
         finally:
-            self._events.task_done()
+            if kind is not None:
+                self._events.task_done()
 
     def run_loop(self, poll_timeout: float = 0.1) -> None:
         """Process queued key and data events until QUIT or stop() is signaled."""

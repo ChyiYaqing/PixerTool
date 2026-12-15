@@ -14,6 +14,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 from .models import (
     AppState,
+    IndoorAir,
     SystemStatus,
     TodoItem,
     WeatherInfo,
@@ -322,6 +323,7 @@ class LocalSystemDataSource(DataSource):
         *,
         firmware_label: str = "partial",
         status_provider: Optional[Callable[[], Mapping[str, str]]] = None,
+        sensor_provider: Optional[Callable[[], Mapping[str, float]]] = None,
         weather_provider: Optional[Callable[[str, float], WeatherInfo]] = None,
         overlay_path: Optional[Union[str, Path]] = None,
         clock: Optional[Callable[[], datetime]] = None,
@@ -331,6 +333,7 @@ class LocalSystemDataSource(DataSource):
     ) -> None:
         self.firmware_label = firmware_label
         self._status_provider = status_provider
+        self._sensor_provider = sensor_provider
         self._weather_provider = weather_provider
         self._overlay_path = Path(overlay_path) if overlay_path is not None else None
         self._clock = clock or (lambda: datetime.now().astimezone())
@@ -465,6 +468,14 @@ class LocalSystemDataSource(DataSource):
                 wind_kmh=0.0,
             )
 
+        indoor_air = None
+        if self._sensor_provider is not None:
+            try:
+                indoor_air = IndoorAir(**self._sensor_provider())
+            except Exception:
+                # Never substitute old measurements or mark unrelated sources stale.
+                indoor_air = IndoorAir()
+
         open_count = sum(1 for item in todos if not item.done)
         default_headline = (
             f"{open_count} task{'s' if open_count != 1 else ''} open"
@@ -506,4 +517,5 @@ class LocalSystemDataSource(DataSource):
                 stale=stale,
             ),
             revision=revision,
+            indoor_air=indoor_air,
         )

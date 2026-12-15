@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 import pixer_upload
+from internal.data import IndoorAir
 from internal.ui.pages import (
     DashboardPage,
     Page,
@@ -74,6 +75,7 @@ class _State(NamedTuple):
     weather: _Weather
     system: _System
     revision: int
+    indoor_air: Optional[IndoorAir] = None
 
 
 def _sample_state() -> _State:
@@ -328,6 +330,18 @@ class TestUiPages(unittest.TestCase):
             system=base.system._replace(cpu_pct=55.0),
         )
         self._assert_rect_covers_diff(page, base, s_both, STAT_RECT_LIVE)
+
+    def test_status_sensor_updates_stay_in_telemetry_region(self) -> None:
+        page = StatusPage()
+        base = _sample_state()
+        air = IndoorAir(894, 21.5, 37.7, 15, 11, 366)
+        active = base._replace(indoor_air=air)
+        self._assert_rect_covers_diff(page, base, active, STAT_RECT_TELEMETRY)
+        self._assert_rect_covers_diff(page, active, base._replace(indoor_air=IndoorAir()), STAT_RECT_TELEMETRY)
+        for field in air._fields:
+            missing = active._replace(indoor_air=air._replace(**{field: None}))
+            self.assertEqual(page.dirty_rect(active, missing), STAT_RECT_TELEMETRY)
+            self.assertNotEqual(page.render(active), page.render(missing))
 
     def test_edge_cases_long_text_and_overflow_todos(self) -> None:
         many_todos = tuple(

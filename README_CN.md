@@ -319,6 +319,8 @@ HTTP 模式暴露 `GET /health` 与 `POST /mcp`（配置令牌时先执行 Beare
 
 ## Pixer 社区应用中心（Pixer Hub）
 
+[在 PixerHub 浏览社区应用](https://chyiyaqing.github.io/PixerTool/)。
+
 `pixer.hub`（`pixer-hub` 或 `python3 -m pixer.hub`）是一套零后端、Git 原生的社区应用注册表与静态画廊：开发者可以基于 `pixer` SDK 构建应用并通过 PR 分享，其他相框用户可以直接浏览、零代码执行预览、哈希校验下载并运行。
 
 ### 浏览、安全预览、安装与运行
@@ -370,11 +372,17 @@ python3 pixer_web.py --host 10.1.7.102 --web-port 8000 --min-battery 20
 # 离线运行本地 PNG 模拟器
 python3 cmd/pixer_app.py --sim --sim-output ./sim_output
 
-# 连接真实相框，自动发现设备、读取本机与实时天气，并开启网页遥控器
-python3 cmd/pixer_app.py --discover --local-data --city "Shanghai" --live --web-port 8080
+# 连接真实相框，显示杭州天气和室内读数。将 openiot.local 换成传感器地址
+python3 cmd/pixer_app.py --discover --probe --min-battery 15 --live \
+  --local-data --city Hangzhou --sensor-host openiot.local \
+  --page-interval 60 --web-port 8080
 ```
 
-使用 `--no-live-weather` 可保持完全离线，使用 `--overlay-json` 可注入自定义标题与待办，使用 `--full-refresh-after` 可按周期强制整屏清残影。
+`--live` 默认按 Dashboard → Schedule → Status → Dashboard 循环，每次整屏切页完成后停留 60 秒。用 `--page-interval 120` 改为每页 2 分钟，设为 `0` 可关闭轮播。通过键盘或网页手动切页后重新计时。数据采集周期由 `--poll-interval` 单独控制，默认 60 秒。
+
+`--sensor-host` 接受大金 G2（OpenIoT）的 `.local` 主机名或内网 IPv4 地址，自动启用 `--local-data`。Status 页显示室内 CO₂、温度、相对湿度、PM2.5、PM10 和 TVOC。缺测项显示 `--`，下次同步自动重试。不接传感器时省略此参数即可。
+
+使用 `--no-live-weather` 可关闭在线天气查询，使用 `--overlay-json` 可注入自定义标题与待办，使用 `--full-refresh-after` 可按周期强制整屏清残影。
 
 ## 实时演示与常开定时卡片
 

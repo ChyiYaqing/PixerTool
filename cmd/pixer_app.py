@@ -10,9 +10,12 @@ interactive terminal key controls, and an optional HTTP live remote panel.
 from __future__ import annotations
 
 import argparse
+import math
 import signal
 import sys
 import tempfile
+from functools import partial
+from importlib import import_module
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -110,6 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force a full refresh once this many seconds elapsed since the last full flush.",
     )
     parser.add_argument(
+        "--page-interval",
+        type=float,
+        default=60.0,
+        metavar="SECONDS",
+        help="Time on each page in --live mode (default: 60 seconds, 0 disables rotation).",
+    )
+    parser.add_argument(
         "--poll-interval",
         type=float,
         default=60.0,
@@ -124,6 +134,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--local-data",
         action="store_true",
         help="Use live local clock, host telemetry, and hardware battery/firmware probe.",
+    )
+    parser.add_argument(
+        "--sensor-host",
+        help="Read a Daikin G2 (OpenIoT) on Status using its .local name or private IPv4 address (implies --local-data).",
     )
     parser.add_argument(
         "--overlay-json",
@@ -229,12 +243,20 @@ def _create_data_source(
     live_weather = bool(getattr(args, "live_weather", False))
     no_live_weather = bool(getattr(args, "no_live_weather", False))
 
-    if getattr(args, "local_data", False) or (live_weather and not no_live_weather):
+    sensor_provider = None
+    if args.sensor_host is not None:
+        # Reuse the standalone Hub app's protocol decoder and per-sensor freshness checks.
+        openiot = import_module("hub.apps.indoor-air.openiot")
+        host = openiot.local_host(args.sensor_host, "--sensor-host")
+        sensor_provider = partial(openiot.fetch, host)
+
+    if sensor_provider or getattr(args, "local_data", False) or (live_weather and not no_live_weather):
         status_provider = renderer.status if isinstance(renderer, PixerRenderer) else None
         weather_provider = None if no_live_weather else OpenMeteoWeatherProvider()
         return LocalSystemDataSource(
             firmware_label=args.firmware,
             status_provider=status_provider,
+            sensor_provider=sensor_provider,
             weather_provider=weather_provider,
             overlay_path=getattr(args, "overlay_json", None),
             city=city,
@@ -274,6 +296,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if not args.sim and not args.host and not args.discover:
         parser.error("specify --sim for local PNG simulation, --host <IP>, or --discover for hardware")
+    if not math.isfinite(args.page_interval) or args.page_interval < 0:
+        parser.error("--page-interval must be finite and non-negative")
+    if args.sensor_host is not None and args.data_url:
+        parser.error("--sensor-host cannot be combined with --data-url")
 
     try:
         renderer = _create_renderer(args)
@@ -314,6 +340,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             pages=pages,
             data_sync=data_sync,
             full_refresh_after=args.full_refresh_after,
+            page_interval=args.page_interval if args.live else 0.0,
             resilient_flushes=bool(args.live),
             on_flush_error=_on_flush_error if args.live else None,
         )

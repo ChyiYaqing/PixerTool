@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from internal.data import IndoorAir
 from internal.ui.kit import (
     ICONS,
     draw_card,
@@ -64,6 +65,7 @@ def _telemetry_key(state: Any) -> tuple[Any, ...]:
         return (getattr(state, "time_hm", ""),)
     return (
         getattr(state, "time_hm", ""),
+        getattr(state, "indoor_air", None),
         getattr(system, "battery_pct", 0),
         getattr(system, "wifi_ssid", ""),
         getattr(system, "wifi_rssi_dbm", 0),
@@ -259,13 +261,38 @@ class StatusPage(Page):
             max_width=w - 24,
         )
 
+    def _draw_indoor_air(self, canvas: Any, air: IndoorAir) -> None:
+        title = "INDOOR AIR" if any(v is not None for v in air) else "INDOOR AIR  /  UNAVAILABLE"
+        inner = draw_card(canvas, 944, 124, 876, 416, title=title)
+        metrics = (
+            ("CO₂ (ppm)", air.co2, 0),
+            ("TEMP (°C)", air.temperature, 1),
+            ("HUMIDITY (%)", air.humidity, 1),
+            ("PM2.5 (µg/m³)", air.pm25, 0),
+            ("PM10 (µg/m³)", air.pm10, 0),
+            ("TVOC (ppb)", air.tvoc, 0),
+        )
+        gap = 12
+        width = (inner.width - 2 * gap) // 3
+        height = (inner.height - gap) // 2
+        for idx, (label, reading, decimals) in enumerate(metrics):
+            x = inner.x + (idx % 3) * (width + gap)
+            y = inner.y + (idx // 3) * (height + gap)
+            value = "--" if reading is None else f"{reading:.{decimals}f}"
+            self._draw_metric_tile(canvas, x, y, width, height, label, value)
+
     def _draw_telemetry_card(self, canvas: Any, state: Any) -> None:
+        air = getattr(state, "indoor_air", None)
+        compact = air is not None
+        if air is not None:
+            self._draw_indoor_air(canvas, air)
+        top = 560 if compact else 124
         inner = draw_card(
             canvas,
             944,
-            124,
+            top,
             876,
-            1120,
+            1244 - top,
             title="SYSTEM TELEMETRY",
             border_level=INK_BLACK,
             fill_level=INK_WHITE,
@@ -290,7 +317,7 @@ class StatusPage(Page):
 
         # Top health / STALE warning banner
         banner_y = inner.y + 20
-        banner_h = 70
+        banner_h = 50 if compact else 70
         if stale:
             draw_pill(
                 canvas,
@@ -321,13 +348,13 @@ class StatusPage(Page):
             )
 
         # Battery, CPU, and Memory progress bars
-        bars_y = banner_y + banner_h + 32
+        bars_y = banner_y + banner_h + (20 if compact else 32)
         bar_specs = (
             ("BATTERY", f"{battery_pct}%", battery_pct / 100.0, ICONS["battery"]),
             ("CPU LOAD", f"{cpu_pct:.1f}%", cpu_pct / 100.0, None),
             ("MEMORY", f"{mem_pct:.1f}%", mem_pct / 100.0, None),
         )
-        block_h = 118
+        block_h = 78 if compact else 118
         lbl_scale = fit_text_scale("BATTERY 100.0%", usable_w, 32, min_scale=2, max_scale=3)
         _, lbl_h = measure_text("BATTERY", scale=lbl_scale)
 
@@ -368,9 +395,9 @@ class StatusPage(Page):
             draw_progress_bar(
                 canvas,
                 inner.x + pad_x,
-                by + row_top_h + 14,
+                by + row_top_h + (8 if compact else 14),
                 usable_w,
-                40,
+                22 if compact else 40,
                 ratio,
                 fill_level=INK_BLACK if idx == 0 else INK_DARK,
                 bg_level=INK_SURFACE,
