@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 import pixer  # noqa: E402
 import pixer_firmware  # noqa: E402
 import pixer_upload  # noqa: E402
+from pixer._regions import MAX_REGIONS, split_regions  # noqa: E402
 
 WIDTH, HEIGHT = pixer_upload.LANDSCAPE_SIZE
 # The app's firmware is proprietary and stays out of the repository.
@@ -100,6 +101,18 @@ class PlanTests(unittest.TestCase):
         update = pixer.plan(self.blank, self.blank, "partial")
         self.assertEqual(update.kind, "none")
         self.assertEqual(update.sent, 0)
+
+    def test_split_regions_rejects_incomplete_frames_and_limits_transfers(self):
+        for old, new in [(self.blank[:-1], self.clock), (self.blank, self.clock[:-1])]:
+            with self.assertRaises(ValueError):
+                split_regions(old, new, pixer.FRAME_BYTES)
+        pixels = bytearray(self.blank)
+        for row in range(MAX_REGIONS + 1):
+            pixels[row * 60 * (WIDTH // 2)] = 0
+        self.assertEqual(split_regions(self.blank, bytes(pixels), pixer.FRAME_BYTES), ())
+        nearby = frame(Picture().box(0, 0, 16, 10).box(0, 12, 16, 22))
+        single = pixer.plan(self.blank, nearby, "partial")
+        self.assertEqual(split_regions(self.blank, nearby, single.sent), ())
 
     def test_partial_firmware_sends_just_the_change(self):
         update = pixer.plan(self.blank, self.clock, "partial")
@@ -493,6 +506,56 @@ class SendTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.frame = pixer.Pixer("10.0.0.9", firmware="partial")
+
+    def test_sparse_regions_reconstruct_the_picture_and_count_each_ack(self):
+        blank = b"\xff" * pixer.FRAME_BYTES
+        self.assertEqual(self.frame.show_regions(blank)[0].kind, "full")
+        pixels = bytearray(blank)
+        for x, y in ((0, 0), (WIDTH - 1, 0), (WIDTH - 1, HEIGHT - 1)):
+            pixels[(y * WIDTH + x) // 2] = 0xf0
+        with unittest.mock.patch.object(pixer_upload, "frame_lock", wraps=pixer_upload.frame_lock) as lock:
+            parts = self.frame.show_regions(bytes(pixels), flash=False)
+            lock.assert_called_once()
+        self.assertEqual(len(parts), 3)
+        rebuilt = bytearray(blank)
+        for update, wire in zip(parts, self.wires[1:]):
+            name, data, waveform = wire.upload()
+            self.assertEqual((update.kind, update.sent, waveform), ("region", len(data), "3"))
+            self.assertEqual(name, struct.pack("<4H", *update.region))
+            pixer_upload.check_region(update.region, len(data))
+            x, y, w, h = update.region
+            for row in range(h):
+                start = ((y + row) * WIDTH + x) // 2
+                rebuilt[start:start + w // 2] = data[row * w // 2:(row + 1) * w // 2]
+        self.assertEqual(rebuilt, pixels)
+        shown = pixer.shown_frame("10.0.0.9:6000")
+        self.assertEqual((shown.picture, shown.fast), (bytes(pixels), 3))
+        self.assertEqual(self.frame.show_regions(bytes(pixels))[0].kind, "none")
+        self.assertEqual(len(self.wires), 4)
+
+    def test_interrupted_batch_forgets_the_frame_and_recovers_on_next_run(self):
+        self.frame.clear()
+        target = GrayPicture().box(1420, 80, 1540, 180).box(1420, 1300, 1540, 1350)
+        broken = Wire()
+        broken.recv = lambda size: b""
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer", side_effect=[Wire(), broken]):
+            with self.assertRaisesRegex(pixer.PixerError, "before acknowledging"):
+                self.frame.show_regions(target, flash=False)
+        self.assertIsNone(pixer.shown_frame("10.0.0.9:6000"))
+        self.assertEqual(self.frame.show_regions(target, flash=False)[0].kind, "full")
+
+    def test_multi_region_respects_full_redraws_and_firmware(self):
+        self.frame.clear()
+        target = GrayPicture().box(1400, 70, 1480, 172).box(1400, 1290, 1480, 1330)
+        for firmware in ("waveform", "stock"):
+            frame = pixer.Pixer("10.0.0.9", firmware=firmware)
+            self.assertEqual(frame.show_regions(target)[0].kind, "full")
+            self.frame.clear()
+        self.assertEqual(self.frame.show_regions(target, clean=True)[0].waveform, "d")
+        self.frame.clear()
+        counted = pixer.Pixer("10.0.0.9", firmware="partial", full_every=2)
+        self.assertEqual(len(counted.show_regions(target)), 2)
+        self.assertEqual(counted.show_regions(GrayPicture())[0].waveform, "2")
 
     def test_clear_turns_the_whole_panel_white_with_the_stock_redraw(self):
         white = frame(Picture())

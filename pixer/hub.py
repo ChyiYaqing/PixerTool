@@ -2290,6 +2290,7 @@ def format_cron_line(
     set_overrides: Sequence[str] = (),
     clean: bool = False,
     flash: bool = True,
+    multi_region: bool = False,
 ) -> str:
     if firmware not in FIRMWARE:
         raise HubError(f"firmware must be one of {', '.join(FIRMWARE)}")
@@ -2331,6 +2332,8 @@ def format_cron_line(
         parts.append("--clean")
     if not flash:
         parts.append("--no-flash")
+    if multi_region:
+        parts.append("--multi-region")
     cmd_tokens = env_prefixes + [shlex.quote(part) for part in parts]
     cmd = " ".join(cmd_tokens).replace("%", r"\%")
     return f"{cron_expr} {cmd}"
@@ -2417,6 +2420,7 @@ def run_installed_app(
     every: Optional[float] = None,
     clean: bool = False,
     flash: bool = True,
+    multi_region: bool = False,
     trust_sha256: Optional[str] = None,
     yes: bool = False,
     timeout: float = 60.0,
@@ -2472,13 +2476,17 @@ def run_installed_app(
                     data_dir=data_dir,
                     timeout=timeout,
                 )
-                if prev_frame is None or clean:
-                    res = renderer.FlushFull(packed)
+                if multi_region:
+                    update = pixer.plan(prev_frame, packed, firmware, clean, flash=flash)
+                    for part in pixer._region_updates(prev_frame, packed, firmware, update):
+                        if part.kind != "none":
+                            res = renderer.FlushPartial(packed, part.region) if part.region else renderer.FlushFull(packed)
+                            results.append(str(res.output_path))
                 else:
-                    box = changed_box(prev_frame, packed)
+                    box = changed_box(prev_frame, packed) if prev_frame is not None and not clean else None
                     res = renderer.FlushPartial(packed, box) if box is not None else renderer.FlushFull(packed)
+                    results.append(str(res.output_path))
                 prev_frame = packed
-                results.append(str(res.output_path))
                 if every is None:
                     break
                 time.sleep(every)
@@ -2496,8 +2504,16 @@ def run_installed_app(
             data_dir=data_dir,
             timeout=timeout,
         )
-        update = frame.show(packed, clean=clean, flash=flash)
-        results.append(f"{update.kind}:{update.sent}")
+        if multi_region:
+            updates = frame.show_regions(packed, clean=clean, flash=flash)
+        else:
+            updates = (frame.show(packed, clean=clean, flash=flash),)
+        for update in updates:
+            line = f"{update.kind}:{update.sent}"
+            if multi_region and update.region:
+                x, y, w, h = update.region
+                line += f" x={x} y={y} w={w} h={h}"
+            results.append(line)
         if every is None:
             break
         time.sleep(every)
@@ -2606,6 +2622,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--set", dest="set_overrides", action="append", default=[], help="Config override KEY=VALUE")
     p_run.add_argument("--every", type=float, default=None, help="Repeat every N seconds")
     p_run.add_argument("--clean", action="store_true", help="Use stock clean redraw")
+    p_run.add_argument("--multi-region", action="store_true", help="Send separate changed rectangles on partial firmware")
     flash_group = p_run.add_mutually_exclusive_group()
     flash_group.add_argument("--flash", dest="flash", action="store_true", default=True, help="Allow flashing refresh when needed")
     flash_group.add_argument("--no-flash", dest="flash", action="store_false", help="Prefer flash-free updates")
@@ -2621,6 +2638,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cron.add_argument("--schedule", default=None, help='Cron schedule expression (e.g. "0 * * * *")')
     p_cron.add_argument("--set", dest="set_overrides", action="append", default=[], help="Config override KEY=VALUE")
     p_cron.add_argument("--clean", action="store_true", help="Include --clean flag")
+    p_cron.add_argument("--multi-region", action="store_true", help="Include --multi-region flag")
     cron_flash = p_cron.add_mutually_exclusive_group()
     cron_flash.add_argument("--flash", dest="flash", action="store_true", default=True)
     cron_flash.add_argument("--no-flash", dest="flash", action="store_false")
@@ -2846,6 +2864,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 every=args.every,
                 clean=args.clean,
                 flash=args.flash,
+                multi_region=args.multi_region,
                 trust_sha256=args.trust_sha256,
                 yes=args.yes,
                 timeout=args.timeout,
@@ -2868,6 +2887,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 set_overrides=args.set_overrides,
                 clean=args.clean,
                 flash=args.flash,
+                multi_region=args.multi_region,
             )
             sys.stdout.write(line + "\n")
             return 0

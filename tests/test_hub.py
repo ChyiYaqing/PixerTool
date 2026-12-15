@@ -544,11 +544,13 @@ def render(ctx):
             self.assertEqual(code, 0, err)
 
             code, out, err = _run_cli(
-                ["cron", "hello-clock", "--host", "10.1.7.102", "--firmware", "partial", "--schedule", "*/15 * * * *"],
+                ["cron", "hello-clock", "--host", "192.0.2.42", "--firmware", "partial", "--multi-region",
+                 "--schedule", "*/15 * * * *"],
                 hub_env,
             )
             self.assertEqual(code, 0, err)
             self.assertIn("*/15 * * * *", out)
+            self.assertIn("--multi-region", out)
             self.assertIn(f"--trust-sha256 {zip_sha_v1}", out)
 
             manifest_path = app_dir / MANIFEST_FILENAME
@@ -1148,6 +1150,27 @@ def render(ctx):
                         types.MappingProxyType,
                         f"{obj.__name__}.{dc_field.name} must not use MappingProxyType as default",
                     )
+
+    def test_multi_region_simulator_exports_only_the_changed_areas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = HubPaths(data_home=root / "home", config_home=root / "config")
+            self._create_app(root / "apps", "diff-app", 'def render(ctx): return b"\\xff" * 1314144')
+            build_catalog(root / "apps", root / "site")
+            app = install_app("diff-app", catalog_source=str(root / "site"), paths=paths)
+            blank = b"\xff" * FRAME_BYTES
+            target = bytearray(blank)
+            target[936 * 90 + 700] = target[936 * 1320 + 700] = 0
+            frames = [blank, bytes(target), bytes(target)]
+            with mock.patch.object(hub_mod, "run_app_render", side_effect=frames), \
+                    mock.patch.object(hub_mod.time, "sleep", side_effect=[None, None, StopIteration()]):
+                with self.assertRaises(StopIteration):
+                    run_installed_app("diff-app", paths=paths, sim_dir=root / "sim", every=1, multi_region=True,
+                                      trust_sha256=app.zip_sha256)
+            files = sorted((root / "sim").glob("*.png"))
+            self.assertEqual([f.stem.split("_")[-1] for f in files], ["full", "partial", "partial"])
+            width, height, pixels = _decode_gray_png(files[-1].read_bytes())
+            self.assertEqual(_pixer.pack_4bit(bytes(p // 17 for p in pixels), width, height), bytes(target))
 
     def test_run_every_rechecks_integrity_before_each_iteration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
