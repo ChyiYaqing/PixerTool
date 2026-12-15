@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "indoor-air",
+  "name": "Indoor Air · 室内空气",
+  "version": "1.5.2",
+  "summary": "Six live Daikin G2 readings, local time, last successful refresh and optional LAN AI assessment.",
+  "description": "Reads CO2, temperature, relative humidity, PM2.5, PM10 and TVOC over LAN HTTP. Set sensor_host to the OpenIoT G2 address. Optionally set llm_host to send valid readings to a local OpenAI-compatible model on port 8080. Live labels range from Excellent to Severe. Arrows track separate reference values. WHO 24h marks comparison values only. TVOC labels use an estimated mass concentration (ppb x 4.5). The arrow uses G2 ppb. Missing or stale readings are cleared independently.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": ["pillow"],
+  "network": ["openiot.local", "m4.local"],
+  "orientation": "landscape",
+  "refresh_minutes": 1,
+  "preview_at": "2026-12-14T12:36:00Z",
+  "config": [
+    {
+      "name": "sensor_host",
+      "type": "string",
+      "default": "openiot.local",
+      "help": "OpenIoT G2 .local hostname or private IPv4 address, without scheme, port or path. Replaces openiot.local."
+    },
+    {
+      "name": "llm_host",
+      "type": "string",
+      "default": "",
+      "help": "Optional LAN model host (e.g. m4.local) on port 8080. Empty keeps all assessment on this computer."
+    },
+    {
+      "name": "model",
+      "type": "string",
+      "default": "qwen4-35b-a3b",
+      "help": "Model ID served by the configured host at /v1/chat/completions."
+    },
+    {
+      "name": "utc_offset_hours",
+      "type": "number",
+      "default": 8,
+      "help": "Hours added to UTC for the local polling time (-12 to 14)."
+    }
+  ],
+  "tags": ["sensors", "air-quality", "openiot", "live-data"]
+}
