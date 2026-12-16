@@ -19,6 +19,7 @@ from internal.data import (
     DataSyncService,
     FileStateCache,
     HttpJsonDataSource,
+    IndoorAir,
     LocalSystemDataSource,
     MockDataSource,
     OpenMeteoWeatherProvider,
@@ -155,6 +156,7 @@ class TestModels(unittest.TestCase):
                 "weather",
                 "system",
                 "revision",
+                "indoor_air",
             ),
         )
 
@@ -181,6 +183,18 @@ class TestModels(unittest.TestCase):
         del missing["weather"]["temp_c"]
         with self.assertRaises(KeyError):
             app_state_from_dict(missing)
+
+    def test_optional_indoor_air_roundtrip_and_validation(self) -> None:
+        state = _make_state()
+        old = app_state_to_dict(state)
+        self.assertNotIn("indoor_air", old)
+        self.assertIsNone(app_state_from_dict(old).indoor_air)
+        for air in (IndoorAir(), IndoorAir(co2=800, temperature=-1.2, pm25=0)):
+            updated = state._replace(indoor_air=air)
+            self.assertEqual(app_state_from_dict(app_state_to_dict(updated)), updated)
+        for bad in ([], {"co2": True}, {"pm10": -1}, {"humidity": 101}, {"tvoc": float("nan")}):
+            with self.subTest(bad=bad), self.assertRaises((TypeError, ValueError)):
+                app_state_from_dict(dict(old, indoor_air=bad))
 
 
 class TestMockDataSource(unittest.TestCase):
@@ -523,6 +537,22 @@ class TestDataSyncService(unittest.TestCase):
 
 
 class TestLocalSystemDataSource(unittest.TestCase):
+    def test_sensor_failure_clears_only_indoor_readings_then_recovers(self) -> None:
+        sensors = mock.Mock(side_effect=[{"co2": 800, "pm25": 0}, TimeoutError(), {"humidity": 42.5}])
+        source = LocalSystemDataSource(
+            sensor_provider=sensors,
+            telemetry_provider=lambda: (15, 24, "2h"),
+            status_provider=lambda: {"Battery": "67%"},
+            city="Hangzhou",
+        )
+        self.assertEqual(source.fetch().indoor_air, IndoorAir(co2=800, pm25=0))
+        offline = source.fetch()
+        self.assertEqual(offline.indoor_air, IndoorAir())
+        self.assertFalse(offline.system.stale)
+        self.assertEqual(offline.system.battery_pct, 67)
+        self.assertEqual(offline.weather.location, "Hangzhou")
+        self.assertEqual(source.fetch().indoor_air, IndoorAir(humidity=42.5))
+
     def test_fetches_live_clock_injected_hardware_status_and_overlay(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             overlay = Path(tmpdir) / "overlay.json"

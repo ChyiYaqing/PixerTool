@@ -319,6 +319,8 @@ HTTP mode serves `GET /health` and `POST /mcp` (non-`POST` methods on `/mcp` ret
 
 ## Pixer Community Hub
 
+[Browse community apps on PixerHub](https://chyiyaqing.github.io/PixerTool/).
+
 `pixer.hub` (`pixer-hub` or `python3 -m pixer.hub`) is a zero-backend, Git-native community registry and static gallery where makers build apps on the `pixer` SDK and share them with other Pixer frame owners.
 
 ### Browse, preview safely, install, and run
@@ -370,11 +372,17 @@ Without `--host`, `pixer_web.py` auto-discovers a single frame on the local `/24
 # Run offline against the local PNG simulator
 python3 cmd/pixer_app.py --sim --sim-output ./sim_output
 
-# Run live against hardware with auto-discovery, local telemetry, live weather, and a web remote
-python3 cmd/pixer_app.py --discover --local-data --city "Shanghai" --live --web-port 8080
+# Show Hangzhou weather and indoor readings. Replace openiot.local with your sensor address.
+python3 cmd/pixer_app.py --discover --probe --min-battery 15 --live \
+  --local-data --city Hangzhou --sensor-host openiot.local \
+  --page-interval 60 --web-port 8080
 ```
 
-Use `--no-live-weather` to stay strictly offline, `--overlay-json` to inject custom headlines and todos, and `--full-refresh-after` to schedule periodic clean refreshes.
+In `--live` mode, the frame cycles through Dashboard → Schedule → Status → Dashboard. Each page stays on screen for 60 seconds after the full refresh completes. Use `--page-interval 120` for two minutes per page or `--page-interval 0` to disable rotation. Selecting a page with the keyboard or web remote restarts the timer. Data polling runs independently every 60 seconds by default (`--poll-interval`).
+
+`--sensor-host` accepts a Daikin G2 (OpenIoT) `.local` hostname or private IPv4 address and enables `--local-data`. Status shows indoor CO₂, temperature, relative humidity, PM2.5, PM10, and TVOC. Missing readings show `--` and are retried on the next sync. Omit this option to run without a sensor.
+
+Use `--no-live-weather` to disable online weather lookups, `--overlay-json` to inject custom headlines and todos, and `--full-refresh-after` to schedule periodic clean refreshes.
 
 ## Examples and scheduled cards
 

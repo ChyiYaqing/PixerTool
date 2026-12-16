@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Mapping, NamedTuple
+from typing import Any, Mapping, NamedTuple, Optional
 
 
 class TodoItem(NamedTuple):
@@ -33,6 +33,17 @@ class SystemStatus(NamedTuple):
     stale: bool
 
 
+class IndoorAir(NamedTuple):
+    """Validated OpenIoT readings. Missing or expired measurements stay blank."""
+
+    co2: Optional[float] = None
+    temperature: Optional[float] = None
+    humidity: Optional[float] = None
+    pm25: Optional[float] = None
+    pm10: Optional[float] = None
+    tvoc: Optional[float] = None
+
+
 class AppState(NamedTuple):
     timestamp_iso: str
     time_hm: str
@@ -43,6 +54,7 @@ class AppState(NamedTuple):
     weather: WeatherInfo
     system: SystemStatus
     revision: int
+    indoor_air: Optional[IndoorAir] = None
 
 
 def _require_str(mapping: Mapping[str, Any], key: str) -> str:
@@ -121,6 +133,7 @@ def app_state_to_dict(state: AppState) -> dict[str, Any]:
             "stale": state.system.stale,
         },
         "revision": state.revision,
+        **({"indoor_air": state.indoor_air._asdict()} if state.indoor_air is not None else {}),
     }
 
 
@@ -174,6 +187,21 @@ def app_state_from_dict(data: Mapping[str, Any]) -> AppState:
         stale=_require_bool(raw_system, "stale"),
     )
 
+    indoor_air = None
+    if "indoor_air" in data:
+        raw_air = _require_mapping(data, "indoor_air")
+        values = {}
+        for name in IndoorAir._fields:
+            if raw_air.get(name) is None:
+                continue
+            value = _require_float(raw_air, name)
+            low = -65535 if name == "temperature" else 0
+            high = 100 if name == "humidity" else 65535
+            if not low <= value <= high:
+                raise ValueError(f"Invalid indoor_air reading for {name}")
+            values[name] = value
+        indoor_air = IndoorAir(**values)
+
     return AppState(
         timestamp_iso=_require_str(data, "timestamp_iso"),
         time_hm=_require_str(data, "time_hm"),
@@ -184,6 +212,7 @@ def app_state_from_dict(data: Mapping[str, Any]) -> AppState:
         weather=weather,
         system=system,
         revision=_require_int(data, "revision"),
+        indoor_air=indoor_air,
     )
 
 

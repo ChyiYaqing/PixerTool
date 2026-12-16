@@ -3,6 +3,7 @@ from __future__ import annotations
 from .cache import FileStateCache
 from .models import (
     AppState,
+    IndoorAir,
     SystemStatus,
     TodoItem,
     WeatherInfo,
@@ -20,6 +21,7 @@ __all__ = [
     "DataSyncService",
     "FileStateCache",
     "HttpJsonDataSource",
+    "IndoorAir",
     "LocalSystemDataSource",
     "MockDataSource",
     "OpenMeteoWeatherProvider",

@@ -188,6 +188,72 @@ class TestAppControllerUnit(unittest.TestCase):
         with self.assertRaises(ValueError):
             AppController(renderer=renderer, pages=[], data_sync=sync)
 
+    def test_rotation_uses_display_time_and_manual_navigation_resets_timer(self) -> None:
+        _, renderer, sync, pages = self._make_controller()
+        now = [0.0]
+        ctrl = AppController(renderer, pages, sync, page_interval=10, monotonic_fn=lambda: now[0])
+        ctrl.start()
+        now[0] = 9
+        ctrl.post_data_update(sync.sync_once())
+        self.assertEqual(ctrl.step(0).mode, "partial")
+        for timestamp, expected in ((10, 1), (20, 2), (30, 0)):
+            now[0] = timestamp
+            self.assertEqual(ctrl.step(0).mode, "full")
+            self.assertEqual(ctrl.current_page_index, expected)
+
+        now[0] = 39
+        ctrl.post_goto_page(2)
+        ctrl.step(0)
+        now[0] = 40
+        self.assertIsNone(ctrl.step(0))
+        ctrl.post_key(KeyEvent.PREV_PAGE)
+        ctrl.step(0)
+        now[0] = 49
+        self.assertIsNone(ctrl.step(0))
+        now[0] = 50
+        fresh = sync.sync_once()
+        ctrl.post_data_update(fresh)
+        self.assertEqual(ctrl.step(0).mode, "full")
+        self.assertEqual(ctrl.current_page_index, 2)
+        self.assertEqual(ctrl.last_state, fresh)
+        now[0] = 100
+        ctrl.post_key(KeyEvent.QUIT)
+        self.assertIsNone(ctrl.step(0))
+        self.assertEqual(ctrl.current_page_index, 2)
+        ctrl.stop()
+
+    def test_rotation_failure_waits_and_retries_without_skipping_page(self) -> None:
+        _, renderer, sync, pages = self._make_controller()
+        now = [0.0]
+        ctrl = AppController(renderer, pages, sync, page_interval=5, monotonic_fn=lambda: now[0],
+                             resilient_flushes=True)
+        ctrl.start()
+        original = ctrl.last_frame
+        now[0] = 5
+        with mock.patch.object(renderer, "FlushFull", side_effect=LowBattery(8, 15)) as flush:
+            self.assertIsNone(ctrl.step(0))
+            self.assertIsNone(ctrl.step(0))
+            flush.assert_called_once()
+        self.assertEqual(ctrl.current_page_index, 0)
+        self.assertEqual(ctrl.last_frame, original)
+        now[0] = 10
+        self.assertEqual(ctrl.step(0).mode, "full")
+        self.assertEqual(ctrl.current_page_index, 1)
+        ctrl.stop()
+
+    def test_rotation_disabled_and_invalid_intervals(self) -> None:
+        _, renderer, sync, pages = self._make_controller()
+        for interval in (-1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                AppController(renderer, pages, sync, page_interval=interval)
+        for interval, active_pages in ((0, pages), (5, pages[:1])):
+            now = [0.0]
+            ctrl = AppController(renderer, active_pages, sync, page_interval=interval, monotonic_fn=lambda: now[0])
+            ctrl.start()
+            now[0] = 9999
+            self.assertIsNone(ctrl.step(0))
+            ctrl.stop()
+
     def test_invalid_key_event_rejected(self) -> None:
         ctrl, _, _, _ = self._make_controller()
         with self.assertRaises(TypeError):
@@ -470,6 +536,21 @@ class TestCliAndEndToEndSim(unittest.TestCase):
         spec.loader.exec_module(pixer_app)
 
         parser = pixer_app.build_parser()
+        self.assertEqual(parser.parse_args(["--live"]).page_interval, 60)
+        self.assertEqual(parser.parse_args(["--live", "--page-interval", "0"]).page_interval, 0)
+        for value in ("-1", "nan", "inf"):
+            with self.subTest(value=value), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                pixer_app.main(["--sim", "--live", "--page-interval", value])
+
+        openiot = importlib.import_module("hub.apps.indoor-air.openiot")
+        with mock.patch.object(openiot, "fetch", return_value={"co2": 805}) as fetch:
+            args = parser.parse_args(["--sim", "--sensor-host", "G2.local", "--no-live-weather"])
+            source = pixer_app._create_data_source(args)
+            self.assertEqual(source.fetch().indoor_air.co2, 805)
+            fetch.assert_called_once_with("g2.local")
+        with self.assertRaises(ValueError):
+            pixer_app._create_data_source(parser.parse_args(["--sim", "--sensor-host", "example.com"]))
+
         sim_args = parser.parse_args(["--sim", "--sim-output", "/tmp/x", "--firmware", "partial"])
         sim_renderer = pixer_app._create_renderer(sim_args)
         self.assertIsInstance(sim_renderer, SimRenderer)
