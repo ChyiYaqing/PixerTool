@@ -21,8 +21,13 @@ leaves a ghost of the old picture there. A new picture is one with no copy to
 compare with, or one whose change covers over half the panel or is too tall
 for a rectangle.
 
-Flash-free updates leave a faint ghost that builds up, and the panel can lose
-its picture when the frame restarts or on some Wi-Fi drops, which the frame
+A frame running firmware from pixer_firmware.py since 2026-12-18 (PXU in its
+mcuVersion) reports a rectangle that reached it after a restart, before any
+whole picture: the rest of the panel is then gone, so the whole picture follows
+at once with one flash.
+
+Flash-free updates leave a faint ghost that builds up, and on other firmware
+the panel can lose its picture when the frame restarts, which the frame
 cannot report. So an update that would be flash-free redraws the whole panel
 with one flash instead once full_after seconds (default 30 minutes) have
 passed since the last flash, or after full_every flash-free updates (default
@@ -43,12 +48,12 @@ The package also does what pixer_upload.py and pixer_firmware.py do:
 
 - discover(network=None, port=6000): the frames that answer on a network, by default this computer's /24.
 - setup_wifi(ssid, password): from the frame's hotspot, join it to a WPA2 network.
-- patch_firmware(stock): the stock MCU image, patched for flash-free and partial updates.
+- patch_firmware(stock, slot): the stock MCU image, patched for flash-free and partial updates.
 - Pixer.ping(), Pixer.battery(), and Pixer.status(): reachability, battery level, and firmware versions.
 - Pixer.show(path, fit=..., orientation=...): the command line's --fit and --orientation for a file.
 - Pixer.clear(): the whole panel white, with the stock redraw.
 - Pixer.send(image, waveform=..., region=None, fit=..., orientation=...): the picture or a rectangle of it as given, with that waveform.
-- Pixer.install_firmware(stock, slot=..., restore=False): write the patched (or stock) firmware to the MCU slot
+- Pixer.install_firmware(stock, slot=None, restore=False): write the patched (or stock) firmware to the MCU slot
   the frame is not running. The frame restarts.
 - Pixer(min_battery=...): below it, show, clear, and send raise LowBattery and send nothing.
 """
@@ -433,9 +438,12 @@ def setup_wifi(ssid: str, password: str) -> str:
     return _pixer.setup_wifi(ssid, password).decode("ascii", errors="backslashreplace")
 
 
-def patch_firmware(stock: bytes) -> bytes:
-    """The stock MCU image, pixer.bin from the Pixer! app, patched for flash-free and partial updates."""
-    return _firmware.patch(stock)
+def patch_firmware(stock: bytes, slot: int) -> bytes:
+    """The stock MCU image, pixer.bin from the Pixer! app, patched for flash-free and partial updates.
+
+    The image reports slot, the MCU slot it is to be written to, in mcuVersion.
+    """
+    return _firmware.patch(stock, slot)
 
 
 class Pixer:
@@ -818,28 +826,37 @@ class Pixer:
         area = _pixer.panel_region(Region(*region), width, height)
         return self._upload(current, width, height, Update("region", area, waveform, area.width * area.height // 2))[0]
 
-    def install_firmware(self, stock: bytes, *, slot: int, restore: bool = False) -> None:
+    def install_firmware(self, stock: bytes, *, slot: Optional[int] = None, restore: bool = False) -> None:
         """Write the patched firmware, made from stock, to MCU slot 2 or 3, and restart the frame into it.
 
         stock is pixer.bin from the Pixer! app; anything else is refused, so
         only the reviewed patch or, with restore, the stock image itself is written.
 
-        Write only the slot the frame is not running: the one not written last,
-        or 3 if only the Pixer! app has written it. The frame restarts, so the
-        next show sends the whole picture. On the 7.8" frame a restart can drop
-        it off the LAN until a 15 s reset (hold the power button) and setup_wifi.
+        Write only the slot the frame is not running. Left out, slot is found
+        from mcuVersion, which names the slot when this method installed the
+        image running; otherwise name it: the one not written last, or 3 if only
+        the Pixer! app has written it. The frame restarts, so the next show
+        sends the whole picture.
         """
-        if not (_is_int(slot) and slot in _firmware.SLOTS):
+        if slot is not None and not (_is_int(slot) and slot in _firmware.SLOTS):
             raise ValueError(f"slot must be one of {', '.join(map(str, _firmware.SLOTS))}")
         stock = bytes(stock)  # a copy, so the image checked is the image written
         _firmware.check_stock(stock)
-        image = stock if restore else _firmware.patch(stock)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
-            battery = _pixer.read_battery(self.host, self.port)
+            status = _pixer.read_status(self.host, self.port)
+            battery = int(status["Battery"].removesuffix("%"))
             if battery < _firmware.MIN_BATTERY:
                 raise LowBattery(battery, _firmware.MIN_BATTERY)
+            slot = _firmware.choose_slot(status["MCU firmware"], slot)
+            image = stock if restore else _firmware.patch(stock, slot)
             _pixer.SHOWN_PATH.unlink(missing_ok=True)  # raises if it stays: after the restart a stale copy would skip the redraw
-            _firmware.install(image, f"/sys/mcuimg{slot}.bin", self.host, self.port)
+            _firmware.install(
+                image,
+                f"/sys/mcuimg{slot}.bin",
+                self.host,
+                self.port,
+                pad_path=_firmware.refuses_short_size(status["MCU firmware"]),
+            )
 
     def _plan_for_shown(
         self, shown: Optional[Shown], current: bytes, clean: bool = False, flash: bool = True
@@ -882,7 +899,7 @@ class Pixer:
             # cache before sending; publish the new frame only after every ACK.
             for part in updates:
                 data = current if part.region is None else _pixer.region_bytes(current, part.region)
-                _pixer.upload_payload(
+                reply = _pixer.upload_payload(
                     data,
                     self.host,
                     self.port,
@@ -890,6 +907,13 @@ class Pixer:
                     waveform=part.waveform,
                     region=part.region,
                 )
+                if planned and part.region is not None and reply == _pixer.RESTARTED_ACK:
+                    # The frame restarted since its last whole picture: the rest of the panel is gone.
+                    # send() keeps to the rectangle it was given; its copy of the panel is already forgotten.
+                    update = Update("full", None, REPLACE, len(current))
+                    updates = (update,)
+                    _pixer.upload_payload(current, self.host, self.port, progress_stream=io.StringIO(), waveform=REPLACE)
+                    break
             if update.waveform in (REPLACE, CLEAN):
                 notes = {"full-at": repr(time.time()), "fast": "0"}
             elif planned and shown is not None and shown.full_at is not None:  # FAST keeps prior flash timestamp when known

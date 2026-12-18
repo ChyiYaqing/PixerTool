@@ -145,7 +145,7 @@ python3 pixer_upload.py --status --host 10.1.7.102
 python3 pixer_firmware.py path/to/pixer.bin --install --host 10.1.7.102 --slot 3
 ```
 
-请始终写入当前未运行的 MCU 槽位（仅由原版 App 更新过的设备填 `3`，后续在 `2` 和 `3` 之间交替）。刷写重启后，在 7.8 寸设备上请按住电源键 15 秒恢复出厂进入热点模式，再重新执行 `--setup-wifi`。使用 `--restore --slot N` 可刷回原厂固件。
+请始终写入当前未运行的 MCU 槽位（仅由原版 App 更新过的设备填 `3`）。本工具写入的镜像会在 `mcuVersion` 中报告自身槽位（`GBT_170206-1_PXU2` 或 `GBT_170206-1_PXU3`；更早的版本为 `PXT`），之后再刷写可省略 `--slot`，自动写入另一个槽位。它还会拒绝长度读成不足 16 KiB 的固件上传（TCP 把路径或长度拆开时就会这样）；重启后、还没收到整屏图片时收到的矩形上传，会回复 `#end0#`，SDK 和 HAL 会随即补发整屏。补丁同时修复了相框或路由器重启后局域网上传失效，无需恢复出厂；并去掉了原厂固件在家庭网络下开机 5 分钟自动关机的行为（已在 7.8 寸相框上验证）。此后相框会一直开着，适合 USB 供电。原厂固件若重启后 6000 端口立即断开连接，请按住电源键 15 秒恢复出厂进入热点模式，再重新执行 `--setup-wifi`。使用 `--restore --slot N` 可刷回原厂固件。
 
 升级补丁固件后，使用 `--waveform 3` 可不闪屏重画，配合 `--region X,Y,W,H` 可仅刷新局部矩形：
 
@@ -209,7 +209,7 @@ rendered.save_png("preview.png")
 | `frame.show_text(...)` / `show_card(...)` / `show_dashboard(...)` | 渲染并展示 1872 × 1404 的文本、卡片或 1 至 6 分区看板。 |
 | `frame.send(image, *, waveform, region=None, fit="cover", orientation="auto")` / `frame.clear()` | 指定波形/区域直发，或执行原厂整屏刷白。 |
 | `frame.preview(image, *, clean=False, flash=True, ...)` / `frame.shown_png()` / `frame.info()` | 离线预演 `PreviewResult`、导出当前屏幕 PNG 字节，以及获取强类型 `FrameInfo`。 |
-| `frame.ping()` / `frame.battery()` / `frame.status()` / `frame.install_firmware(stock, *, slot, restore=False)` | 连通性探测、电量查询、原始状态字典与 MCU 固件安装/还原。 |
+| `frame.ping()` / `frame.battery()` / `frame.status()` / `frame.install_firmware(stock, *, slot=None, restore=False)` | 连通性探测、电量查询、原始状态字典与 MCU 固件安装/还原。 |
 | `pixer.discover(...)` / `pixer.setup_wifi(...)` / `pixer.patch_firmware(...)` / `pixer.encode_image(...)` / `pixer.plan(...)` / `pixer.changed_box(...)` | 模块级发现、配网、打补丁、图像编码与差异规划函数。 |
 
 ### 布局渲染、绘图辅助与 HAL

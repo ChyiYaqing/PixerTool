@@ -45,6 +45,10 @@ STA_CLOSED_HINT = (
 LANDSCAPE_SIZE = (1872, 1404)
 PORTRAIT_SIZE = (1404, 1872)
 ACK_SIZE = 6
+# Firmware from pixer_firmware.py answers this instead of #end1# until a whole
+# picture has been loaded since the frame started: the display controller then
+# held nothing of the panel's picture, so a rectangle leaves the rest unknown.
+RESTARTED_ACK = b"#end0#"
 STATUS_REPLY_SIZE = 64
 STATUS_GREETING = "Hello PC!"
 STATUS_QUIET_GAP = 0.3
@@ -1182,6 +1186,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             "Pixer acknowledged the upload: "
             + acknowledgement.decode("ascii", errors="backslashreplace")
         )
+        if region is not None and acknowledgement == RESTARTED_ACK:
+            print(
+                "The frame restarted since its last whole picture, so only this "
+                "rectangle is on the panel. Upload the whole picture to restore the rest."
+            )
         return 0
     except (PixerError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

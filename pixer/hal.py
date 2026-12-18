@@ -239,18 +239,21 @@ class PixerRenderer(DisplayRenderer):
             raise LowBattery(self._battery[1], self.min_battery)
 
     def _send_full(self, raw: bytes, waveform: str, degraded: bool, reason: Optional[str]) -> FlushResult:
-        frame = _pixer.frame_id(self.host, self.port)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
             self._check_battery()
-            _pixer.upload_payload(
-                raw,
-                self.host,
-                self.port,
-                progress_stream=io.StringIO(),
-                waveform=waveform,
-                region=None,
-            )
-            _pixer.remember_shown(raw, PANEL_WIDTH, PANEL_HEIGHT, frame)
+            return self._write_full(raw, waveform, degraded, reason)
+
+    def _write_full(self, raw: bytes, waveform: str, degraded: bool, reason: Optional[str]) -> FlushResult:
+        """Upload the whole buffer; the caller holds the frame lock."""
+        _pixer.upload_payload(
+            raw,
+            self.host,
+            self.port,
+            progress_stream=io.StringIO(),
+            waveform=waveform,
+            region=None,
+        )
+        _pixer.remember_shown(raw, PANEL_WIDTH, PANEL_HEIGHT, _pixer.frame_id(self.host, self.port))
         return FlushResult("full", None, degraded, reason, len(raw), None)
 
     def FlushFull(self, buffer: BufferLike) -> FlushResult:
@@ -277,7 +280,7 @@ class PixerRenderer(DisplayRenderer):
         chunk = _pixer.region_bytes(raw, area)
         with _pixer.frame_lock(self.host, self.port, self.lock_wait):
             self._check_battery()
-            _pixer.upload_payload(
+            reply = _pixer.upload_payload(
                 chunk,
                 self.host,
                 self.port,
@@ -285,6 +288,9 @@ class PixerRenderer(DisplayRenderer):
                 waveform=self.partial_waveform,
                 region=area,
             )
+            if reply == _pixer.RESTARTED_ACK:
+                reason = "the frame restarted since its last full refresh, so the rest of the panel was gone"
+                return self._write_full(raw, self.full_waveform, degraded=True, reason=reason)
         return FlushResult("partial", area, False, None, len(chunk), None)
 
 
