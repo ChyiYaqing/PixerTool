@@ -45,7 +45,11 @@ For a normal Pixer image the complete header is:
 
 The Android app treats receipt of any six bytes after `#MOVE#d` as success; it
 does not inspect their content. A 7.8" Pixer running stock firmware answers
-`#end1#`.
+`#end1#`. Firmware from `pixer_firmware.py` since `PXU` answers `#end0#` to an
+upload of a rectangle until a whole picture has been loaded since the frame
+started: the display controller's memory then held nothing of the panel, so the
+rest of the panel is gone. The block writer sets the digit at `0x20006bac` when
+it loads a whole picture; the SDK and the HAL then send the whole picture.
 
 ## Status queries
 
@@ -274,20 +278,39 @@ Because path and size are separate reads, each must arrive whole in its own
 `recv`. TCP does not promise that; a pause after the path makes it very likely,
 not certain. If both land in one `recv`, the MCU writes a file named after both, but still
 switches the boot slot from the first 11 characters of that name, to a slot
-it never wrote.
+it never wrote. Padding the path with NULs to 64 bytes makes that merge
+harmless, but a 64-byte path split after its 16th byte then reads as size 0,
+which stock firmware accepts: it writes an empty file and boots that slot. The
+short path survives that split, so neither client-side scheme covers both on
+stock firmware. A split inside the path or the size also reads as a small
+size: `/sys/mcuimg` then `3.bin` reads as 3 and boots slot 3 after writing 3
+bytes elsewhere, and a size cut short reads as at most 11098. `PXU` firmware
+turns any size under 16 KiB away at `0x20004c34`, before the file is opened (the
+app's BLE image, 25293 bytes, still passes), so `pixer_firmware.py` pads the path when the frame
+runs `PXU` and pauses after it otherwise. The new image's guard counts only
+from the install after the one that writes it.
 
 The app asks `mcuImage` for the running slot and writes `/sys/mcuimg3.bin` when
 the answer is `1`, otherwise `/sys/mcuimg2.bin`. On `GBT_170206-1_7.8A`,
 `mcuVersion` is matched on its first three characters, so `mcuImage` gets the
-version string instead and the app always writes `mcuimg2`. So the slot that
-runs cannot be read back, and `pixer_firmware.py` writes only the slot named
-with `--slot 2` or `--slot 3`. Writing the slot that is running could leave
+version string instead and the app always writes `mcuimg2`. So stock firmware
+cannot report the slot that runs. `pixer_firmware.py` writes the slot number
+into the version string of the image it installs (`GBT_170206-1_PXU2` or
+`GBT_170206-1_PXU3`, at `0x2001ef4c`; `PXT` images from 2026-12-18 report the
+same way but take any size; the reply pointer at `0x200391bc` is set
+from the LZSS-packed data table at `0x2001f3c0`). The frame then reports the
+slot of the image actually running, even after the bootloader falls back, and
+the next install writes the other slot. On any other image it writes only the
+slot named with `--slot 2` or `--slot 3`. Writing the slot that is running could leave
 the frame with no good image if the write failed partway. After the `reset`,
 the frame runs the slot written last, by either tool. On this firmware,
 nothing but `pixer_firmware.py` writes `mcuimg3`, so it is the first
-choice; after that, the slot not written last is. Like any restart on this firmware,
-the `reset` leaves LAN connections closing immediately. After installing, the
-frame needs the 15-second reset and `--setup-wifi` before it accepts uploads again.
+choice; after that, the slot not written last is. On stock firmware, like any
+restart, the `reset` leaves LAN connections closing immediately, and the frame
+needs the 15-second reset and `--setup-wifi` before it accepts uploads again.
+The patched image sets the connection flag in STA mode too (below), and a
+restarted frame accepts LAN connections again within about 15 s (verified
+2026-12-18).
 
 The maintenance loop also contains factory commands (`fillRect`, `pattern1`,
 `pattern2`, `logo`, `setVCOM`, `updateWF`, `setPanelID`). PixerTool does not
@@ -296,9 +319,9 @@ send them.
 ## Disassembly notes (not yet hardware-tested)
 
 Static disassembly of stock `pixer.bin` (`GBT_170206-1_7.8A`, loaded at
-`0x20004800`) establishes the exact mechanisms behind four firmware limitations.
-None of these candidate patches are enabled in `pixer_firmware.py` until tested
-on hardware.
+`0x20004800`) establishes the exact mechanisms behind these firmware
+limitations. `pixer_firmware.py` now applies the STA-flag fix below; the other
+candidates are not applied.
 
 - **LAN connections closing after a restart.** `TransferTask` reads every 6-byte
   command through `0x20005a50`, which checks a flag byte at `0x20038ea5`
@@ -326,7 +349,40 @@ on hardware.
   strb.w r0, [r8]; ldr r0, [r6]; cbnz r0, 0x20006b98; movs r5, #32`), keeping
   `AP_TIMER_UPDATE` (`0x20`) gated on `mode == 0` (leaving `0x20038ea5 == 1`
   in STA mode, which `0x2000b53a` reads for shutdown-timer control, matching
-  the post-`--setup-wifi` state).
+  the post-`--setup-wifi` state). `pixer_firmware.py` applies exactly this
+  (file offset `0x237e`). Verified on the frame 2026-12-18.
+- **Power-off 5 minutes after a boot on the home network.** The turn-off timer
+  task (`0x2000b6bc`) calls `0x2000b53a` at boot, which starts a 300 s timer
+  (`0x2001f0ac`) while `0x20038ea4` (a hotspot client is connected) is `0`.
+  Its callback (`0x2000b698`) posts message 1, and the task asks the power task
+  for message 6, `Power Off`. Only hotspot events (`AP_TIMER_UPDATE`) stop the
+  timer, so after `--setup-wifi` it stays stopped, but every cold boot on the
+  home network powered the frame off 5 minutes later. `pixer_firmware.py`
+  rewrites the task's dispatch (`0x2000b706`, file offset `0x6f06`, plus the
+  literal at `0x707c`) to power off on expiry only on the hotspot. Verified:
+  the frame stayed on 8 minutes after a boot and rejoined by itself after a
+  router restart.
+- **LPDS parks the display supply.** Before LPDS, `back_up_soc_data`
+  (`0x20010a5e`, the `0xe61` writes to `0x4402e108`/`0x4402e10c` identify it)
+  calls `cc_io_park_safe` (`0x20011f0c`) on a 28-entry table at `0x20038724`,
+  set up from the packed data table. Every entry is `WEAK_PULL_DOWN_STD`
+  (`0x200`), including `{PIN_15, "GPIO_22"}` (the IT8951 supply, `0x20038784`)
+  and `{PIN_53, "GPIO_30"}` (`0x34`), the second line the power-on routine
+  (`0x20009762`) drives high. The loop skips pins 10 to 13
+  (`0x20011f5a..0x20011f69`), none of which is in the table. Candidate, so the
+  MCU may sleep while the controller keeps its picture: make that check skip
+  pins 14 and 52 instead (`subs r0, #14; beq; cmp r0, #38; beq; b 0x20011f2e;
+  nop x3`, bytes `0a3805d0401e03d0401e01d0401ee1d1` ->
+  `0e3805d0262803d0e4e700bf00bf00bf`) and drop the busy-bit hold at `0x67ac`.
+  Whether a CC3200 pad left unparked keeps driving its level through LPDS, and
+  what the powered controller then draws, needs a test on the frame.
+- **Sleep cuts the MCU's power.** `Power Off` (`0x20008d58`) sends `poff\n`
+  to the BLE chip and spins at `0x20008d72: b .`; the BLE chip then switches
+  the CC3200 off, so a sleeping frame has no Wi-Fi to wake from. The BLE
+  firmware (`res/raw/ble.bin`, `GBT_BLE_v.A.14`) parses only `test`, `cgag`,
+  `chgr`, `gagr`, `gagrd`, `gagwr`, `batt`, `what`, `poff`, `dfumode`,
+  `fwversion`, `addr`, `startdog` and `stopdog` from the MCU, and the app
+  never uses BLE.
 - **`mcuImage` unreachable and slot-readback caveats.** At `0x200050ac` (file
   offset `0x08ac`), the maintenance loop compares the received command against
   `"mcuVersion"` (`0x2000536c`) with `movs r2, #3` (`0x200050b0`, file offset

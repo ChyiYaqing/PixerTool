@@ -193,6 +193,16 @@ class PixerRendererTests(unittest.TestCase):
                 self.assertEqual(upload.call_args.kwargs["region"], area)
                 self.assertEqual(len(upload.call_args.args[0]), area.width * area.height // 2)
 
+    def test_a_partial_flush_on_a_restarted_frame_sends_the_whole_buffer(self):
+        buf = solid_frame(5)
+        with unittest.mock.patch.object(pixer_upload, "upload_payload", side_effect=[pixer_upload.RESTARTED_ACK, b"#end1#"]) as upload:
+            with PixerRenderer("10.1.7.102", firmware="partial") as renderer:
+                res = renderer.FlushPartial(buf, Rect(64, 128, 128, 256))
+        self.assertEqual((res.mode, res.degraded, res.sent), ("full", True, FRAME_BYTES))
+        self.assertIn("restarted", res.reason)
+        self.assertEqual((upload.call_args.args[0], upload.call_args.kwargs["region"]), (buf, None))
+        self.assertTrue(pixer_upload.SHOWN_PATH.exists())
+
     def test_stock_and_waveform_firmware_degrade_partial_to_full(self):
         buf = solid_frame(10)
         for fw, expected_wf in (("stock", CLEAN), ("waveform", FAST)):

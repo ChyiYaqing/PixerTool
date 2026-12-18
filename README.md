@@ -145,7 +145,7 @@ Stock firmware clears the whole panel white and flashes on every upload. `pixer_
 python3 pixer_firmware.py path/to/pixer.bin --install --host 10.1.7.102 --slot 3
 ```
 
-Write only to the MCU slot the frame is not currently running (`3` on a frame only updated by the original app, then alternating between `2` and `3`). After the frame restarts into the patched firmware, hold the power button for 15 seconds to factory-reset into hotspot mode and re-run `--setup-wifi`. Use `--restore --slot N` to flash the stock image back.
+Write only to the MCU slot the frame is not currently running (`3` on a frame only updated by the original app). An image this tool installed reports its slot in `mcuVersion` (`GBT_170206-1_PXU2` or `GBT_170206-1_PXU3`; `PXT` from earlier builds), so later installs can leave out `--slot` and write the other one. It also refuses a firmware upload whose size reads under 16 KiB, as a path or size split by TCP would, and answers `#end0#` to a rectangle that reaches it after a restart, before any whole picture; the SDK and the HAL then send the whole picture at once. The patch also keeps LAN uploads working after a frame or router restart, with no factory reset, and stops the stock firmware from powering the frame off 5 minutes after booting on the home network (verified on the 7.8" frame); it then stays on until turned off, so it suits USB power. On stock firmware, if port 6000 closes connections after a restart, hold the power button for 15 seconds to factory-reset into hotspot mode and re-run `--setup-wifi`. Use `--restore --slot N` to flash the stock image back.
 
 Once patched, pass `--waveform 3` for flash-free redraws and add `--region X,Y,W,H` for partial rectangle refreshes:
 
@@ -209,7 +209,7 @@ Key SDK APIs:
 | `frame.show_text(...)` / `show_card(...)` / `show_dashboard(...)` | Render and display structured 1872 x 1404 text, card, or 1-to-6-section dashboard layouts. |
 | `frame.send(image, *, waveform, region=None, fit="cover", orientation="auto")` / `frame.clear()` | Explicit waveform/region upload or stock white-fill clear. |
 | `frame.preview(image, *, clean=False, flash=True, ...)` / `frame.shown_png()` / `frame.info()` | Dry-run `PreviewResult`, current screen PNG bytes, and typed `FrameInfo` snapshot. |
-| `frame.ping()` / `frame.battery()` / `frame.status()` / `frame.install_firmware(stock, *, slot, restore=False)` | Reachability check, battery query, raw status dict, and MCU firmware install/restore. |
+| `frame.ping()` / `frame.battery()` / `frame.status()` / `frame.install_firmware(stock, *, slot=None, restore=False)` | Reachability check, battery query, raw status dict, and MCU firmware install/restore. |
 | `pixer.discover(...)` / `pixer.setup_wifi(...)` / `pixer.patch_firmware(...)` / `pixer.encode_image(...)` / `pixer.plan(...)` / `pixer.changed_box(...)` | Module-level network, firmware, encoding, and diff-planning functions. |
 
 ### Layout rendering, drawing helpers, and HAL

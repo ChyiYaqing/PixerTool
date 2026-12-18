@@ -1148,6 +1148,23 @@ class RegionTests(unittest.TestCase):
         self.assertEqual(kwargs["waveform"], "3")
         self.assertEqual(pixer_upload.SHOWN_PATH.read_bytes(), b"old")  # not replaced by the whole image
 
+    def test_a_region_on_a_restarted_frame_says_the_rest_is_gone(self):
+        uploads = unittest.mock.patch.multiple(
+            pixer_upload,
+            probe_device=unittest.mock.DEFAULT,
+            build_payload=unittest.mock.DEFAULT,
+            upload_payload=unittest.mock.DEFAULT,
+        )
+        mocks = uploads.start()
+        self.addCleanup(uploads.stop)
+        width, height = pixer_upload.LANDSCAPE_SIZE
+        mocks["build_payload"].return_value = (bytes(width * height // 2), width, height)
+        for reply, warned in ((pixer_upload.RESTARTED_ACK, True), (b"#end1#", False)):
+            mocks["upload_payload"].return_value = reply
+            with self.subTest(reply=reply), unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(pixer_upload.main([__file__, "--region", "10,20,30,40"]), 0)
+                self.assertEqual("Upload the whole picture" in out.getvalue(), warned)
+
 
 class FrameLockTests(unittest.TestCase):
     def test_a_second_holder_is_refused_until_the_first_lets_go(self):

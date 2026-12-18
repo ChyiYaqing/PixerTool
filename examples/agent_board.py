@@ -175,7 +175,10 @@ class _Transcript:
     seen_any: bool = False
     input_call_id: str = ""
     async_question: str = ""
-    ag_pending: list[tuple[str, Optional[TranscriptEntry]]] = field(default_factory=list)
+    # Antigravity tool calls not yet answered: (name, transcript entry, step).
+    # Each call's GENERIC entry has step_index = the PLANNER_RESPONSE's + 1 + its
+    # position in tool_calls (all 3291 parallel calls in local transcripts did).
+    ag_pending: list[tuple[str, Optional[TranscriptEntry], Optional[int]]] = field(default_factory=list)
     model: str = ""
     context_tokens: Optional[int] = None
     context_window: Optional[int] = None
@@ -689,7 +692,9 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                             tracked.project = project
                             break
             names: list[str] = []
-            for call in tool_calls:
+            planner_step = entry.get("step_index")
+            first_step = planner_step + 1 if isinstance(planner_step, int) and not isinstance(planner_step, bool) else None
+            for position, call in enumerate(tool_calls):
                 if isinstance(call, dict):
                     call_name = str(call.get("name", ""))
                     names.append(call_name)
@@ -697,7 +702,9 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                     if call_name:
                         entry_obj = TranscriptEntry(role="tool", title=call_name, text=_summarize_ag_call(call))
                         _append_transcript(tracked.transcript, entry_obj)
-                    tracked.ag_pending.append((call_name, entry_obj))
+                    tracked.ag_pending.append(
+                        (call_name, entry_obj, None if first_step is None else first_step + position)
+                    )
             tracked.ag_last_reply_step = None
             ask_call = next(
                 (call for call in tool_calls if isinstance(call, dict) and call.get("name") == "ask_question"),
@@ -755,11 +762,19 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
             had_pending = bool(tracked.ag_pending)
             popped_entry: Optional[TranscriptEntry] = None
             if had_pending:
-                non_ask = next(
-                    (i for i, (name, _) in enumerate(tracked.ag_pending) if name != "ask_question"),
-                    None,
-                )
-                _, popped_entry = tracked.ag_pending.pop(0 if non_ask is None else non_ask)
+                step = entry.get("step_index")
+                if step is not None and any(expected is not None for _, _, expected in tracked.ag_pending):
+                    index = next(
+                        (i for i, (_, _, expected) in enumerate(tracked.ag_pending) if expected == step),
+                        None,
+                    )
+                else:  # no steps to match: answer a tool other than the question first
+                    index = next(
+                        (i for i, (name, _, _) in enumerate(tracked.ag_pending) if name != "ask_question"),
+                        0,
+                    )
+                if index is not None:
+                    _, popped_entry, _ = tracked.ag_pending.pop(index)
             if status == "ERROR":
                 target_idx: Optional[int] = None
                 if popped_entry is not None:
@@ -777,7 +792,7 @@ def _apply_antigravity(tracked: _Transcript, entry: dict) -> None:
                         text=target.text,
                         failed=True,
                     )
-            if any(name == "ask_question" for name, _ in tracked.ag_pending):
+            if any(name == "ask_question" for name, _, _ in tracked.ag_pending):
                 tracked.state = "waiting"
                 tracked.needs_input = True
                 tracked.tool = "ask_question"

@@ -750,7 +750,7 @@ class AntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(len(sessions), 1)
         self.assertEqual(sessions[0].title, "长会话")
 
-    def test_parallel_antigravity_tool_completion_does_not_clear_pending_ask(self) -> None:
+    def test_parallel_antigravity_results_match_their_call_by_step(self) -> None:
         path = self._transcript("conv-parallel-ask")
         write_jsonl(
             path,
@@ -765,17 +765,28 @@ class AntigravityAdapterTests(unittest.TestCase):
                 ],
                 "created_at": iso(1),
             },
-            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
-             "created_at": iso(1, 5), "content": "File contents"},
         )
         s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
-        self.assertEqual(s.state, "waiting")
-        self.assertTrue(s.needs_input)
-        self.assertEqual(s.tool, "ask_question")
+        self.assertEqual((s.state, s.needs_input, s.tool), ("waiting", True, "ask_question"))
+        # Step 2 answers the first call, the question; the file read still runs.
+        write_jsonl(
+            path,
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+             "created_at": iso(1, 5), "content": "A1: 继续"},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
+        self.assertEqual((s.state, s.needs_input, s.tool), ("running", False, "read_file"))
+        # A result for a step no pending call made leaves the file read pending.
+        write_jsonl(
+            path,
+            {"step_index": 9, "source": "MODEL", "type": "GENERIC", "status": "DONE", "created_at": iso(1, 8)},
+        )
+        s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
+        self.assertEqual((s.state, s.tool), ("running", "read_file"))
         write_jsonl(
             path,
             {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "DONE",
-             "created_at": iso(2), "content": "A1: 继续"},
+             "created_at": iso(2), "content": "File contents"},
         )
         s = ab.poll_antigravity(self.brain, self.known, _NOW)[0]
         self.assertEqual((s.state, s.needs_input, s.tool), ("thinking", False, ""))

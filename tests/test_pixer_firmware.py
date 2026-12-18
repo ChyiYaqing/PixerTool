@@ -5,6 +5,7 @@ import importlib.util
 import socket
 import sys
 import tempfile
+import time
 import typing
 import unittest
 import unittest.mock
@@ -20,24 +21,34 @@ SPEC.loader.exec_module(pixer_firmware)
 
 # The app's firmware is proprietary and stays out of the repository.
 STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
-# sha256 of the patched image whose disassembly was reviewed.
-PATCHED_SHA256 = "e71f4316faa29ccbec0996c6eb6b18e50de558ef70a312c3111949a8b58bd08d"
+# sha256 of the patched images whose disassembly was reviewed, by slot.
+PATCHED_SHA256 = {
+    2: "b05f1c0b59e2e4de8b6c13c074e1bd77612a1e600a94f79dc2ba921097fce9ef",
+    3: "3be1dc6bd04acf544ac0a96ae6f95b85f29fdc8e28f9d6819957234658dd49fd",
+}
+STOCK_VERSION = pixer_firmware.STOCK_VERSION.encode()
 
 
 class PatchTests(unittest.TestCase):
     def test_refuses_an_image_that_is_not_stock(self):
         with self.assertRaises(pixer_firmware.pixer.PixerError):
-            pixer_firmware.patch(bytes(pixer_firmware.STOCK_SIZE))
+            pixer_firmware.patch(bytes(pixer_firmware.STOCK_SIZE), 3)
 
     def test_patches_every_entry_on_a_synthetic_stock_image(self):
         synthetic = bytearray(pixer_firmware.STOCK_SIZE)
         for offset, stock_hex, _ in pixer_firmware.PATCHES:
             raw = bytes.fromhex(stock_hex)
             synthetic[offset : offset + len(raw)] = raw
+        version = pixer_firmware.VERSION_OFFSET
+        synthetic[version : version + len(STOCK_VERSION)] = STOCK_VERSION
         stock = bytes(synthetic)
         digest = hashlib.sha256(stock).hexdigest()
         with unittest.mock.patch.object(pixer_firmware, "STOCK_SHA256", digest):
-            patched = pixer_firmware.patch(stock)
+            patched = pixer_firmware.patch(stock, 2)
+        self.assertEqual(patched[version : version + len(STOCK_VERSION)], b"GBT_170206-1_PXU2")
+        for slot in (1, 4, 10, 2.0, "3", True):
+            with self.subTest(slot=slot), self.assertRaises(ValueError):
+                pixer_firmware.patch(stock, slot)
         self.assertEqual(len(patched), len(stock))
         for offset, _, new_hex in pixer_firmware.PATCHES:
             raw = bytes.fromhex(new_hex)
@@ -45,18 +56,44 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(typing.get_type_hints(pixer_firmware.main)["return"], int)
 
     @unittest.skipUnless(STOCK_PATH.is_file(), "stock pixer.bin not present")
-    def test_produces_the_reviewed_image(self):
+    def test_produces_the_reviewed_images(self):
         stock = STOCK_PATH.read_bytes()
-        patched = pixer_firmware.patch(stock)
-        self.assertEqual(hashlib.sha256(patched).hexdigest(), PATCHED_SHA256)
-        changed = sum(a != b for a, b in zip(stock, patched))
-        self.assertEqual((len(patched), changed), (len(stock), 139))
+        for slot in pixer_firmware.SLOTS:
+            with self.subTest(slot=slot):
+                patched = pixer_firmware.patch(stock, slot)
+                self.assertEqual(hashlib.sha256(patched).hexdigest(), PATCHED_SHA256[slot])
+                changed = sum(a != b for a, b in zip(stock, patched))
+                self.assertEqual((len(patched), changed), (len(stock), 204))
+
+
+class RunningSlotTests(unittest.TestCase):
+    def test_reads_the_slot_from_a_patched_image_only(self):
+        for letter in "TU":
+            self.assertEqual(pixer_firmware.running_slot(f"GBT_170206-1_PX{letter}2"), 2)
+            self.assertEqual(pixer_firmware.running_slot(f"GBT_170206-1_PX{letter}3"), 3)
+        for other in ("GBT_170206-1_7.8A", "GBT_170206-1_PXT4", "GBT_170206-1_PXV2", ""):
+            self.assertIsNone(pixer_firmware.running_slot(other))
+
+    def test_only_images_from_u_refuse_a_short_size(self):
+        self.assertTrue(pixer_firmware.refuses_short_size("GBT_170206-1_PXU2"))
+        for other in ("GBT_170206-1_PXT2", "GBT_170206-1_7.8A", ""):
+            self.assertFalse(pixer_firmware.refuses_short_size(other))
+
+    def test_chooses_the_slot_not_running(self):
+        self.assertEqual(pixer_firmware.choose_slot("GBT_170206-1_PXT2", None), 3)
+        self.assertEqual(pixer_firmware.choose_slot("GBT_170206-1_PXT3", None), 2)
+        self.assertEqual(pixer_firmware.choose_slot("GBT_170206-1_7.8A", 2), 2)
+        with self.assertRaisesRegex(pixer_firmware.pixer.PixerError, "name the slot"):
+            pixer_firmware.choose_slot("GBT_170206-1_7.8A", None)
+        with self.assertRaisesRegex(pixer_firmware.pixer.PixerError, "runs slot 3"):
+            pixer_firmware.choose_slot("GBT_170206-1_PXT3", 3)
 
 
 class FakeMcu:
     """Answers like the MCU: one recv() for the path, one for the size."""
 
-    def __init__(self):
+    def __init__(self, wait_for_size=False):
+        self.wait_for_size = wait_for_size
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -80,6 +117,11 @@ class FakeMcu:
             connection.sendall(b"Hello PC!")
             assert connection.recv(64) == b"sendFile"
             connection.sendall(b"filepath")
+            if self.wait_for_size:  # let the path and the size arrive together
+                deadline = time.monotonic() + 5
+                while len(connection.recv(128, socket.MSG_PEEK)) <= 64:
+                    assert time.monotonic() < deadline, "path and size never both arrived"
+                    time.sleep(0.01)
             self.received["path"] = connection.recv(64)
             self.received["size"] = connection.recv(64)
             size = int(self.received["size"])
@@ -106,6 +148,17 @@ class FakeMcu:
 
 
 class InstallTests(unittest.TestCase):
+    def test_padded_path_and_size_arriving_together_still_read_apart(self):
+        mcu = FakeMcu(wait_for_size=True)
+        self.addCleanup(mcu.close)
+        image = bytes(range(256)) * 400
+        with unittest.mock.patch.object(pixer_firmware, "PATH_GAP", 60):  # never waited for
+            pixer_firmware.install(image, "/sys/mcuimg3.bin", "127.0.0.1", mcu.port, pad_path=True)
+        mcu.close()
+        self.assertEqual(mcu.received["path"], b"/sys/mcuimg3.bin".ljust(64, b"\0"))
+        self.assertEqual(mcu.received["size"], str(len(image)).encode())
+        self.assertEqual(mcu.received["data"], image)
+
     def test_sends_path_and_size_in_separate_reads(self):
         mcu = FakeMcu()
         self.addCleanup(mcu.close)
@@ -148,6 +201,10 @@ class InstallTests(unittest.TestCase):
         self.assertIn(pixer_firmware.WRITE_TIMEOUT, timeouts)
 
 
+def frame_status(battery=80, mcu="GBT_170206-1_7.8A"):
+    return {"Battery": f"{battery}%", "MCU firmware": mcu}
+
+
 class SlotTests(unittest.TestCase):
     def test_cli_forgets_shown_picture_before_installing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -157,10 +214,11 @@ class SlotTests(unittest.TestCase):
             with unittest.mock.patch.object(pixer_firmware.pixer, "SHOWN_PATH", shown), \
                     unittest.mock.patch.object(Path, "read_bytes", return_value=bytes(pixer_firmware.STOCK_SIZE)), \
                     unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
+                    unittest.mock.patch.object(pixer_firmware, "check_stock"), \
                     unittest.mock.patch.object(pixer_firmware.pixer, "frame_lock"), \
-                    unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=80), \
+                    unittest.mock.patch.object(pixer_firmware.pixer, "read_status", return_value=frame_status()), \
                     unittest.mock.patch.object(
-                        pixer_firmware, "install", side_effect=lambda *a: observed.append(shown.exists())
+                        pixer_firmware, "install", side_effect=lambda *a, **k: observed.append(shown.exists())
                     ), \
                     unittest.mock.patch("sys.stdout", new_callable=io.StringIO), \
                     unittest.mock.patch("sys.stderr"):
@@ -168,25 +226,47 @@ class SlotTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(observed, [False])
 
-    def run_main(self, *args):
+    def run_main(self, *args, mcu="GBT_170206-1_7.8A"):
         stock = bytes(pixer_firmware.STOCK_SIZE)
         with tempfile.TemporaryDirectory() as folder, \
                 unittest.mock.patch.object(pixer_firmware.pixer, "SHOWN_PATH", Path(folder) / "shown.png"), \
                 unittest.mock.patch.object(Path, "read_bytes", return_value=stock), \
-                unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
+                unittest.mock.patch.object(pixer_firmware, "STOCK_SHA256", hashlib.sha256(stock).hexdigest()), \
+                unittest.mock.patch.object(pixer_firmware, "patch", side_effect=lambda _, slot: b"patched%d" % slot), \
                 unittest.mock.patch.object(pixer_firmware.pixer, "frame_lock"), \
-                unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=80), \
+                unittest.mock.patch.object(pixer_firmware.pixer, "read_status", return_value=frame_status(mcu=mcu)), \
                 unittest.mock.patch.object(pixer_firmware, "install") as install, \
                 unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as stdout, \
-                unittest.mock.patch("sys.stderr"):
+                unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
             code = pixer_firmware.main(["pixer.bin", *args])
-        return code, install, stdout.getvalue()
+        return code, install, stdout.getvalue() + stderr.getvalue()
 
-    def test_refuses_to_write_without_a_slot(self):
+    def test_refuses_to_write_without_a_slot_on_an_image_that_does_not_name_one(self):
         for action in ("--install", "--restore"):
-            code, install, _ = self.run_main(action)
+            code, install, out = self.run_main(action)
             self.assertEqual(code, 1)
+            self.assertIn("name the slot", out)
             install.assert_not_called()
+
+    def test_writes_the_slot_the_frame_is_not_running(self):
+        for running, other in (("2", "3"), ("3", "2")):
+            for letter, padded in (("T", False), ("U", True)):
+                code, install, out = self.run_main("--install", mcu=f"GBT_170206-1_PX{letter}{running}")
+                self.assertEqual(code, 0)
+                self.assertEqual(install.call_args.args[:2], (b"patched" + other.encode(), f"/sys/mcuimg{other}.bin"))
+                self.assertEqual(install.call_args.kwargs, {"pad_path": padded})
+                self.assertIn(f"GBT_170206-1_PXU{other}", out)
+
+    def test_refuses_the_slot_the_frame_reports_running(self):
+        code, install, out = self.run_main("--install", "--slot", "3", mcu="GBT_170206-1_PXT3")
+        self.assertEqual(code, 1)
+        self.assertIn("runs slot 3", out)
+        install.assert_not_called()
+
+    def test_output_needs_a_slot(self):
+        code, install, out = self.run_main("--output", "patched.bin")
+        self.assertEqual(code, 1)
+        self.assertIn("--output needs --slot", out)
 
     def test_install_and_restore_conflict_before_reading_the_stock_file(self):
         err = io.StringIO()
@@ -206,7 +286,8 @@ class SlotTests(unittest.TestCase):
             with unittest.mock.patch.object(pixer_firmware.pixer, "SHOWN_PATH", shown), \
                     unittest.mock.patch.object(pixer_firmware.pixer, "LOCK_DIR", Path(folder)), \
                     unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
-                    unittest.mock.patch.object(pixer_firmware.pixer, "read_battery", return_value=battery), \
+                    unittest.mock.patch.object(pixer_firmware, "check_stock"), \
+                    unittest.mock.patch.object(pixer_firmware.pixer, "read_status", return_value=frame_status(battery)), \
                     unittest.mock.patch.object(pixer_firmware, "install") as install, \
                     unittest.mock.patch("sys.stderr", err):
                 code = pixer_firmware.main([str(stock), "--install", "--slot", "3", "--host", "127.0.0.1"])
@@ -221,6 +302,7 @@ class SlotTests(unittest.TestCase):
             stock.write_bytes(b"stock")
             err = io.StringIO()
             with unittest.mock.patch.object(pixer_firmware, "patch", return_value=b"patched"), \
+ unittest.mock.patch.object(pixer_firmware, "check_stock"), \
                     unittest.mock.patch("sys.stderr", err):
                 code = pixer_firmware.main([str(stock), "--install", "--slot", "3", "--host", "invalid/host"])
         self.assertEqual(code, 1)
@@ -228,12 +310,14 @@ class SlotTests(unittest.TestCase):
 
     def test_writes_the_named_slot(self):
         stock = bytes(pixer_firmware.STOCK_SIZE)
-        for action, slot, image, other in (("--install", "2", b"patched", "3"), ("--restore", "3", stock, "2")):
-            code, install, out = self.run_main(action, "--slot", slot)
-            self.assertEqual(code, 0)
-            self.assertEqual(install.call_args.args[:2], (image, f"/sys/mcuimg{slot}.bin"))
-            self.assertIn(f"Next time, use --slot {other}", out)
-            self.assertEqual("Pixer! app" in out, other == "2")
+        code, install, out = self.run_main("--install", "--slot", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(install.call_args.args[:2], (b"patched2", "/sys/mcuimg2.bin"))
+        self.assertIn("will report GBT_170206-1_PXU2", out)
+        code, install, out = self.run_main("--restore", "--slot", "3")
+        self.assertEqual(code, 0)
+        self.assertEqual(install.call_args.args[:2], (stock, "/sys/mcuimg3.bin"))
+        self.assertIn("Next time, use --slot 2", out)
 
 
 if __name__ == "__main__":
