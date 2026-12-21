@@ -32,6 +32,10 @@ DEFAULT_PORT = 6000
 PROBE_TIMEOUT = 5.0
 PAIRING_TIMEOUT = 30.0
 CHUNK_SIZE = 32 * 1024
+# How long an upload waits for the frame to take more data. Wi-Fi loss on the
+# frame's link makes TCP retransmit with growing gaps (1.3 s, 2.6 s, ...), so a
+# stall can outlast a connect timeout and still finish.
+STALL_TIMEOUT = 30.0
 BAR_WIDTH = 28
 REDRAW_INTERVAL = 0.1
 MEGABYTE = 1024 * 1024
@@ -946,6 +950,7 @@ def upload_payload(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     connect_timeout: float = 10.0,
+    stall_timeout: float = STALL_TIMEOUT,
     ack_timeout: float = 180.0,
     progress_stream=None,
     waveform: str = "d",
@@ -959,6 +964,7 @@ def upload_payload(
     try:
         with connect_to_pixer(host, port, connect_timeout) as sock:
             forget_shown()  # whatever happens next, the old picture may be gone
+            sock.settimeout(stall_timeout)
             sock.sendall(header)
             view = memoryview(payload)
             while sent < len(payload):
