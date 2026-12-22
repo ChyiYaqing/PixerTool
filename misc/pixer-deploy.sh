@@ -1,8 +1,9 @@
 #!/bin/sh
 # Deploy PixerTool on the Raspberry Pi: when origin/main has a new commit and both CI test jobs
-# passed on exactly that commit, fast-forward this checkout to it and run the tests; if they fail
-# here, go back to the previous commit. Cron runs it every 10 minutes at :05, :15 ... so it never
-# starts alongside the card jobs; it prints nothing when there is nothing to do:
+# passed on exactly that commit, fast-forward this checkout to it and run the tests of what this
+# Pi runs; if they fail here, go back to the previous commit. Cron runs it every 10 minutes at
+# :05, :15 ... so it never starts alongside the card jobs; it prints nothing when there is nothing
+# to do:
 #   5-59/10 * * * * flock -n -o /tmp/pixer-deploy.lock $HOME/chyi/github/PixerTool/misc/pixer-deploy.sh
 # (-o keeps the lock out of the pixer_web.py this may restart, which would otherwise hold it for good.)
 # A deploy may update this script while it runs; git writes a new file rather than rewriting this
@@ -14,6 +15,10 @@ LOG="$HOME/pixer-deploy.log"
 SEEN="$HOME/.pixer-deploy-seen"   # the last verdict logged, so each commit is reported once
 CHECKS="test (3.9)
 test (3.13)"
+# The photo page and the card jobs. CI has already run the whole suite, which takes 30 minutes here.
+TESTS="tests/test_pixer_upload.py tests/test_pixer_web.py tests/test_daily_english.py
+tests/test_news_english.py tests/test_github_trending.py tests/test_hacker_news.py
+tests/test_inbox_board.py"
 
 cd "$REPO" || exit 1
 git fetch -q origin main || exit 1
@@ -62,7 +67,7 @@ fi
     exit 1
   fi
   git log --oneline -1
-  if out=$(python3 -m unittest discover -s tests 2>&1); then
+  if out=$(python3 -m unittest $TESTS 2>&1); then
     printf '%s\n' "$out" | tail -n 3  # dash's echo would interpret backslashes
   else
     printf '%s\n' "$out" | tail -n 30
