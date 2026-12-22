@@ -11,6 +11,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -53,6 +54,10 @@ ACK_SIZE = 6
 # picture has been loaded since the frame started: the display controller then
 # held nothing of the panel's picture, so a rectangle leaves the rest unknown.
 RESTARTED_ACK = b"#end0#"
+# Firmware that marks each upload and sleeps on "resetin" (pixer_firmware.py, PXV).
+SLEEPS = re.compile(r"GBT_170206-1_PXV[23]")
+# The frame counts seconds in 17 bits and adds one: 36 hours.
+MAX_SLEEP_MINUTES = 131070 // 60
 STATUS_REPLY_SIZE = 64
 STATUS_GREETING = "Hello PC!"
 STATUS_QUIET_GAP = 0.3
@@ -626,12 +631,37 @@ def region_bytes(payload: bytes, region: Region) -> bytes:
     )
 
 
-def file_header(payload_length: int, region: Optional[Region] = None) -> bytes:
+def new_mark() -> bytes:
+    """Two random bytes for a whole picture, which PXV firmware answers with (see panel_kept).
+
+    The first is neither 0 nor "0", which stands for a restart. The second is odd.
+    """
+    first = secrets.choice([value for value in range(1, 256) if value != ord("0")])
+    return bytes((first, secrets.randbelow(128) * 2 + 1))
+
+
+def panel_kept(reply: bytes, before: Optional[bytes]) -> bool:
+    """Whether the panel still showed our picture around the rectangle that reply acknowledges.
+
+    before is the reply to our upload before it, or None if unknown. PXV firmware
+    ends its replies with a mark: two bytes from the last whole picture, the second
+    raised by 2 for every upload. Any other mark means someone else uploaded in
+    between. Older firmware always answers "#end1#" and cannot tell.
+    """
+    if reply[4:5] == RESTARTED_ACK[4:5]:
+        return False
+    if before is None or reply == before == b"#end1#":
+        return True
+    return reply == before[:5] + bytes(((before[5] + 2) % 256,))
+
+
+def file_header(payload_length: int, region: Optional[Region] = None, mark: bytes = b"ag") -> bytes:
+    """The start of an upload. mark goes into a whole picture's name; the default gives the app's "imagebin"."""
     if payload_length < 0 or payload_length > 99_999_999:
         raise ValueError("payload length does not fit the Pixer header")
     if region is not None:
         check_region(region, payload_length)
-    name = b"imagebin" if region is None else struct.pack("<4H", *region)
+    name = b"im" + mark + b"ebin" if region is None else struct.pack("<4H", *region)
     return f"#file#0008{payload_length:08d}".encode("ascii") + name
 
 
@@ -945,6 +975,20 @@ def setup_wifi(ssid: str, password: str) -> bytes:
         return device_id
 
 
+def sleep_frame(host: str, port: int, minutes: int, timeout: float = PROBE_TIMEOUT) -> None:
+    """Turn the frame's MCU and Wi-Fi off for minutes; it then starts by itself and rejoins its network."""
+    if not 1 <= minutes <= MAX_SLEEP_MINUTES:
+        raise ValueError(f"the frame can sleep for 1 to {MAX_SLEEP_MINUTES} minutes")
+    version = read_status(host, port, timeout)["MCU firmware"]
+    if not SLEEPS.fullmatch(version):  # any other firmware would restart at once
+        raise PixerError(f"the frame runs {version!r}; sleeping needs firmware PXV from pixer_firmware.py")
+    with connect_to_pixer(host, port, timeout) as sock:
+        greeting = query(sock, b"#TEST#", timeout)
+        if greeting != STATUS_GREETING:
+            raise PixerError(f"unexpected reply to #TEST#: {greeting!r}")
+        sock.sendall(b"resetin %d" % (minutes * 60))
+
+
 def upload_payload(
     payload: bytes,
     host: str = DEFAULT_HOST,
@@ -958,7 +1002,7 @@ def upload_payload(
 ) -> bytes:
     if waveform not in WAVEFORMS:
         raise ValueError(f"waveform must be one of {', '.join(WAVEFORMS)}")
-    header = file_header(len(payload), region)
+    header = file_header(len(payload), region, new_mark())
     sent = 0
     progress = Progress(len(payload), stream=progress_stream)
     try:
@@ -1079,6 +1123,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="find frames on NETWORK (default: this computer's /24)",
     )
     mode.add_argument("--setup-wifi", metavar="SSID", help="join a WPA2 network from the frame's hotspot")
+    mode.add_argument(
+        "--sleep",
+        type=int,
+        metavar="MINUTES",
+        help="turn the frame off for MINUTES; it wakes and rejoins Wi-Fi by itself (patched firmware PXV)",
+    )
     return parser
 
 
@@ -1094,6 +1144,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             or args.status
             or args.discover is not None
             or args.setup_wifi is not None
+            or args.sleep is not None
         ):
             raise PixerError("--min-battery only applies to uploads")
         if args.setup_wifi is not None:
@@ -1116,9 +1167,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             probe_device(args.host, args.port)
             print(f"Pixer upload service is reachable at {args.host}:{args.port}")
             return 0
-        if args.status or args.discover is not None:
+        if args.status or args.discover is not None or args.sleep is not None:
             if args.image is not None or args.dry_run or args.output_bin is not None:
-                flag = "--status" if args.status else "--discover"
+                flag = "--status" if args.status else "--sleep" if args.sleep is not None else "--discover"
                 raise PixerError(f"{flag} cannot be combined with image conversion")
         if args.discover is not None:
             if host_given:
@@ -1147,8 +1198,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             for label, value in status.items():
                 print(f"  {label}: {value}")
             return 0
+        if args.sleep is not None:
+            with frame_lock(args.host, args.port, LOCK_WAIT):
+                sleep_frame(args.host, args.port, args.sleep)
+            print(f"Pixer sleeps for {args.sleep} minutes, then starts and rejoins its network.")
+            return 0
         if args.image is None:
-            raise PixerError("an image path is required unless --probe, --status, --discover, or --setup-wifi is used")
+            raise PixerError(
+                "an image path is required unless --probe, --status, --discover, --setup-wifi, or --sleep is used"
+            )
         if not args.image.is_file():
             raise PixerError(f"image does not exist: {args.image}")
         with nullcontext() if args.dry_run else frame_lock(args.host, args.port, LOCK_WAIT):
@@ -1187,12 +1245,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 payload, args.host, args.port, waveform=args.waveform, region=region
             )
             if region is None:  # with a region, the rest of the panel is not known here
-                remember_shown(payload, width, height, frame_id(args.host, args.port))
+                notes = {"mark": acknowledgement.hex()}
+                remember_shown(payload, width, height, frame_id(args.host, args.port), notes)
         print(
             "Pixer acknowledged the upload: "
             + acknowledgement.decode("ascii", errors="backslashreplace")
         )
-        if region is not None and acknowledgement == RESTARTED_ACK:
+        if region is not None and acknowledgement[4:5] == RESTARTED_ACK[4:5]:
             print(
                 "The frame restarted since its last whole picture, so only this "
                 "rectangle is on the panel. Upload the whole picture to restore the rest."

@@ -246,6 +246,29 @@ class ShowTests(unittest.TestCase):
         self.upload.side_effect = None
         self.assertEqual(self.frame.show(Picture().box(0, 0, 32, 32)).kind, "none")
 
+    def test_an_upload_from_another_computer_gets_the_whole_picture_again(self):
+        mark = [b"0#"]
+
+        def marked(data, *args, region=None, **kwargs):  # as PXV firmware answers
+            if region is None:
+                mark[0] = pixer_upload.new_mark()
+            mark[0] = bytes((mark[0][0], (mark[0][1] + 2) % 256))
+            return b"#end" + mark[0]
+
+        self.upload.side_effect = marked
+        kinds = [self.frame.show(Picture().box(0, 0, side, side)).kind for side in (32, 64, 96)]
+        self.assertEqual(kinds, ["full", "region", "region"])
+        marked(b"", region=(0, 0, 32, 32))  # the other computer
+        self.assertEqual(self.frame.show(Picture().box(0, 0, 128, 128)), pixer.Update("full", None, pixer.REPLACE, pixer.FRAME_BYTES))
+        self.assertIsNone(self.upload.call_args.kwargs.get("region"))
+        self.assertEqual(self.frame.show(Picture().box(0, 0, 160, 160)).kind, "region")
+
+    def test_a_damaged_mark_in_the_kept_picture_sends_the_whole_picture(self):
+        for mark in ("", "23", "zz"):
+            with self.subTest(mark=mark):
+                pixer_upload.remember_shown(self.blank, WIDTH, HEIGHT, "10.0.0.9:6000", {"mark": mark})
+                self.assertEqual(self.frame.show(Picture().box(0, 0, 32, 32)).kind, "full")
+
     def test_send_keeps_to_its_rectangle_on_a_restarted_frame(self):
         self.frame.show(Picture())
         self.upload.return_value = pixer_upload.RESTARTED_ACK
@@ -524,6 +547,7 @@ class SendTests(unittest.TestCase):
             unittest.mock.patch.object(pixer_upload, "SHOWN_PATH", Path(folder.name) / "shown.png"),
             unittest.mock.patch.object(pixer_upload, "LOCK_DIR", Path(folder.name)),
             unittest.mock.patch.object(pixer_upload, "connect_to_pixer", side_effect=connect),
+            unittest.mock.patch.object(pixer_upload, "new_mark", return_value=b"ag"),
         )
         for patch in patches:
             patch.start()

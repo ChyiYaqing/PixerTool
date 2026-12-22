@@ -51,6 +51,16 @@ started: the display controller's memory then held nothing of the panel, so the
 rest of the panel is gone. The block writer sets the digit at `0x20006bac` when
 it loads a whole picture; the SDK and the HAL then send the whole picture.
 
+`PXV` firmware uses the last two of those six bytes as a mark (verified on
+the frame 2026-12-22). A whole picture's first block copies bytes 2
+and 3 of its 8-byte name there, and the end of every upload, finished or cut
+short, adds 2 to the second one. PixerTool sends `im`, two random bytes, `ebin`:
+the first byte is neither 0 nor `0`, the second is odd, so the count never
+reaches 0. A sender whose reply is not its previous one plus 2 knows that
+someone else uploaded in between. Two pictures get the same mark once in about
+32000 times. Every other firmware reads that name as `imagebin`, because only
+its first two bytes matter there.
+
 ## Status queries
 
 The app's hotspot check (`MainActivityV2.checkPixer`) sends each command
@@ -287,7 +297,7 @@ size: `/sys/mcuimg` then `3.bin` reads as 3 and boots slot 3 after writing 3
 bytes elsewhere, and a size cut short reads as at most 11098. `PXU` firmware
 turns any size under 16 KiB away at `0x20004c34`, before the file is opened (the
 app's BLE image, 25293 bytes, still passes), so `pixer_firmware.py` pads the path when the frame
-runs `PXU` and pauses after it otherwise. The new image's guard counts only
+runs `PXU` or later and pauses after it otherwise. The new image's guard counts only
 from the install after the one that writes it.
 
 The app asks `mcuImage` for the running slot and writes `/sys/mcuimg3.bin` when
@@ -295,8 +305,8 @@ the answer is `1`, otherwise `/sys/mcuimg2.bin`. On `GBT_170206-1_7.8A`,
 `mcuVersion` is matched on its first three characters, so `mcuImage` gets the
 version string instead and the app always writes `mcuimg2`. So stock firmware
 cannot report the slot that runs. `pixer_firmware.py` writes the slot number
-into the version string of the image it installs (`GBT_170206-1_PXU2` or
-`GBT_170206-1_PXU3`, at `0x2001ef4c`; `PXT` images from 2026-12-18 report the
+into the version string of the image it installs (`GBT_170206-1_PXV2` or
+`GBT_170206-1_PXV3`, at `0x2001ef4c`; `PXU` images report the same way, and `PXT` images from 2026-12-18 report the
 same way but take any size; the reply pointer at `0x200391bc` is set
 from the LZSS-packed data table at `0x2001f3c0`). The frame then reports the
 slot of the image actually running, even after the bootloader falls back, and
@@ -374,15 +384,33 @@ candidates are not applied.
   pins 14 and 52 instead (`subs r0, #14; beq; cmp r0, #38; beq; b 0x20011f2e;
   nop x3`, bytes `0a3805d0401e03d0401e01d0401ee1d1` ->
   `0e3805d0262803d0e4e700bf00bf00bf`) and drop the busy-bit hold at `0x67ac`.
-  Whether a CC3200 pad left unparked keeps driving its level through LPDS, and
-  what the powered controller then draws, needs a test on the frame.
+  Do not flash that candidate. TI's datasheet (SWAS032F, pin attributes) lists
+  GPIO22 and GPIO30 as Hi-Z in LPDS, whatever they drove before, with at most an
+  internal pull, which it rates at 5 to 10 uA. An unparked pin therefore stops
+  driving, the controller loses its supply and the frame hangs as patch F did.
+  Parking both pins with the weak pull-up could only work if the board has no
+  stronger pull-down on them, which has not been measured.
+- **Sleeping for a set time.** `reset` calls `0x20011bb4`, which hibernates the
+  CC3200 for 330 ticks of its 32768 Hz clock and boots by timer. `PXV` reads a
+  number of seconds from the 9th byte of the command, so `resetin 600` sleeps
+  601 s and `reset` 1 s; the most is 131070. Unlike `Power Off` below, the BLE
+  chip does not cut the supply, so the frame starts by itself. Verified on the
+  frame 2026-12-22: `resetin 60` had it back on the LAN after 72 s, `reset`
+  after 12 s.
+- **Reading the panel's picture back.** Stock firmware contains a complete burst
+  read of the IT8951's memory (`0x20009822`: address, count, buffer; commands
+  `0x12` and `0x13`) that nothing calls. A network command for it would have to
+  run in the display task while the supply is on. Not built: the mark above
+  covers the known use, noticing another computer's upload.
 - **Sleep cuts the MCU's power.** `Power Off` (`0x20008d58`) sends `poff\n`
   to the BLE chip and spins at `0x20008d72: b .`; the BLE chip then switches
   the CC3200 off, so a sleeping frame has no Wi-Fi to wake from. The BLE
   firmware (`res/raw/ble.bin`, `GBT_BLE_v.A.14`) parses only `test`, `cgag`,
   `chgr`, `gagr`, `gagrd`, `gagwr`, `batt`, `what`, `poff`, `dfumode`,
   `fwversion`, `addr`, `startdog` and `stopdog` from the MCU, and the app
-  never uses BLE.
+  never uses BLE. `ble.bin` is a serial DFU stream (SLIP frames) for a Nordic
+  nRF51; unpacked, its code makes no SoftDevice call that adds a GATT service or
+  characteristic (SVC `0xa0`, `0xa2`), so there is nothing to connect to and write.
 - **`mcuImage` unreachable and slot-readback caveats.** At `0x200050ac` (file
   offset `0x08ac`), the maintenance loop compares the received command against
   `"mcuVersion"` (`0x2000536c`) with `movs r2, #3` (`0x200050b0`, file offset

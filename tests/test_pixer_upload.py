@@ -1167,6 +1167,62 @@ class RegionTests(unittest.TestCase):
                 self.assertEqual("Upload the whole picture" in out.getvalue(), warned)
 
 
+class MarkTests(unittest.TestCase):
+    def test_a_mark_survives_the_frame_s_string_and_never_reads_as_a_restart(self):
+        for first, second in (pixer_upload.new_mark() for _ in range(5000)):
+            self.assertNotIn(first, (0, ord("0")))
+            self.assertEqual(second % 2, 1)
+
+    def test_the_whole_picture_s_name_never_reads_as_a_rectangle(self):
+        name = pixer_upload.file_header(1024, mark=b"\x01\x01")[-8:]
+        self.assertGreaterEqual(int.from_bytes(name[:2], "little"), 2048)
+
+    def test_only_the_next_reply_in_line_keeps_the_panel(self):
+        for reply, before, kept in (
+            (b"#end\xfe\x09", b"#end\xfe\x07", True),
+            (b"#end\xfe\x01", b"#end\xfe\xff", True),  # the count wraps
+            (b"#end\xfe\x0b", b"#end\xfe\x07", False),  # a rectangle from another computer
+            (b"#end\x21\x09", b"#end\xfe\x07", False),  # a whole picture from another computer
+            (b"#endB#", b"#endA#", False),  # a mark may end in "#" too
+            (b"#end0%", b"#end\xfe\x07", False),  # a restart
+            (b"#end0%", None, False),
+            (b"#end\xfe\x09", None, True),  # nothing to compare with, as before
+            (b"#end1#", b"#end1#", True),  # firmware without marks
+            (b"#end0#", b"#end1#", False),
+        ):
+            with self.subTest(reply=reply, before=before):
+                self.assertEqual(pixer_upload.panel_kept(reply, before), kept)
+
+
+class SleepTests(unittest.TestCase):
+    def sleep(self, version, minutes):
+        sock = ScriptedSocket({b"#TEST#": [b"Hello PC!"]})
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect, \
+                unittest.mock.patch.object(pixer_upload, "read_status", return_value={"MCU firmware": version}):
+            connect.return_value.__enter__.return_value = sock
+            try:
+                pixer_upload.sleep_frame("10.0.0.5", 6000, minutes)
+            finally:
+                self.sent = sock.sent
+
+    def test_the_seconds_start_at_the_ninth_byte(self):
+        self.sleep("GBT_170206-1_PXV3", 10)
+        self.assertEqual(self.sent, [b"#TEST#", b"resetin 600"])
+        self.assertEqual(self.sent[-1][8:], b"600")
+
+    def test_firmware_that_would_only_restart_is_left_alone(self):
+        for version in ("GBT_170206-1_7.8A", "GBT_170206-1_PXU2"):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(pixer_upload.PixerError, "needs firmware PXV"):
+                    self.sleep(version, 10)
+                self.assertEqual(self.sent, [])
+
+    def test_a_time_the_frame_cannot_count_is_refused(self):
+        for minutes in (0, -1, pixer_upload.MAX_SLEEP_MINUTES + 1):
+            with self.subTest(minutes=minutes), self.assertRaises(ValueError):
+                self.sleep("GBT_170206-1_PXV3", minutes)
+
+
 class FrameLockTests(unittest.TestCase):
     def test_a_second_holder_is_refused_until_the_first_lets_go(self):
         with pixer_upload.frame_lock("10.0.0.5", 6000, wait=0):
@@ -1275,12 +1331,13 @@ class TransferFailureTests(unittest.TestCase):
         size = pixer_upload.CHUNK_SIZE
         payload = b"x" * size + b"y" * size + b"tail"
         sock = ScriptedSocket({b"#MOVE#d": [b"#en", b"d1#"]})
-        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
+        with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect, \
+                unittest.mock.patch.object(pixer_upload, "new_mark", return_value=b"\xfe\x07"):
             connect.return_value.__enter__.return_value = sock
             ack = pixer_upload.upload_payload(payload, progress_stream=io.StringIO())
         self.assertEqual(ack, b"#end1#")
         self.assertEqual(sock.sent, [
-            pixer_upload.file_header(len(payload)), payload[:size], payload[size:2 * size], b"tail", b"#MOVE#d",
+            f"#file#0008{len(payload):08d}im".encode() + b"\xfe\x07ebin", payload[:size], payload[size:2 * size], b"tail", b"#MOVE#d",
         ])
 
     def test_partial_acknowledgement_times_out(self):

@@ -134,6 +134,7 @@ python3 pixer_upload.py --status --host 10.1.7.102
 | `--status` | off | Print battery level and BLE, display, and MCU firmware versions, then exit. |
 | `--discover [NETWORK]` | off | Scan `NETWORK` (or the local `/24`) for Pixer frames and exit. |
 | `--setup-wifi SSID` | off | Provision the frame over its hotspot to join `SSID`. |
+| `--sleep MINUTES` | off | Turn the frame off for `MINUTES` (up to 2184); it then starts and rejoins its Wi-Fi by itself. It cannot be woken over the network before that. Requires patched firmware `PXV`. |
 
 Every successful full-frame upload records the 16-gray dithered image in `~/.cache/pixer/shown.png` (`--region` uploads clear it because the rest of the panel is unknown), and concurrent local senders serialize through a shared lock file in `/tmp`.
 
@@ -145,7 +146,7 @@ Stock firmware clears the whole panel white and flashes on every upload. `pixer_
 python3 pixer_firmware.py path/to/pixer.bin --install --host 10.1.7.102 --slot 3
 ```
 
-Write only to the MCU slot the frame is not currently running (`3` on a frame only updated by the original app). An image this tool installed reports its slot in `mcuVersion` (`GBT_170206-1_PXU2` or `GBT_170206-1_PXU3`; `PXT` from earlier builds), so later installs can leave out `--slot` and write the other one. It also refuses a firmware upload whose size reads under 16 KiB, as a path or size split by TCP would, and answers `#end0#` to a rectangle that reaches it after a restart, before any whole picture; the SDK and the HAL then send the whole picture at once. The patch also keeps LAN uploads working after a frame or router restart, with no factory reset, and stops the stock firmware from powering the frame off 5 minutes after booting on the home network (verified on the 7.8" frame); it then stays on until turned off, so it suits USB power. On stock firmware, if port 6000 closes connections after a restart, hold the power button for 15 seconds to factory-reset into hotspot mode and re-run `--setup-wifi`. Use `--restore --slot N` to flash the stock image back.
+Write only to the MCU slot the frame is not currently running (`3` on a frame only updated by the original app). An image this tool installed reports its slot in `mcuVersion` (`GBT_170206-1_PXV2` or `GBT_170206-1_PXV3`; `PXU` and `PXT` from earlier builds), so later installs can leave out `--slot` and write the other one. It also refuses a firmware upload whose size reads under 16 KiB, as a path or size split by TCP would, and answers `#end0#` to a rectangle that reaches it after a restart, before any whole picture; the SDK and the HAL then send the whole picture at once. From `PXV` on they do the same when another computer has uploaded in between. The patch also keeps LAN uploads working after a frame or router restart, with no factory reset, and stops the stock firmware from powering the frame off 5 minutes after booting on the home network (verified on the 7.8" frame); it then stays on until turned off, so it suits USB power. On stock firmware, if port 6000 closes connections after a restart, hold the power button for 15 seconds to factory-reset into hotspot mode and re-run `--setup-wifi`. Use `--restore --slot N` to flash the stock image back.
 
 Once patched, pass `--waveform 3` for flash-free redraws and add `--region X,Y,W,H` for partial rectangle refreshes:
 

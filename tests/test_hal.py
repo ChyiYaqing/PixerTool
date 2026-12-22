@@ -203,6 +203,15 @@ class PixerRendererTests(unittest.TestCase):
         self.assertEqual((upload.call_args.args[0], upload.call_args.kwargs["region"]), (buf, None))
         self.assertTrue(pixer_upload.SHOWN_PATH.exists())
 
+    def test_a_partial_flush_after_another_computer_s_upload_sends_the_whole_buffer(self):
+        buf, rect = solid_frame(5), Rect(64, 128, 128, 256)
+        replies = [b"#endA\x07", b"#endA\x09", b"#endA\x0d", b"#endB\x07", b"#endB\x09"]
+        with unittest.mock.patch.object(pixer_upload, "upload_payload", side_effect=replies):
+            with PixerRenderer("10.1.7.102", firmware="partial") as renderer:
+                renderer.FlushFull(buf)
+                modes = [renderer.FlushPartial(buf, rect).mode for _ in range(3)]
+        self.assertEqual(modes, ["partial", "full", "partial"])
+
     def test_stock_and_waveform_firmware_degrade_partial_to_full(self):
         buf = solid_frame(10)
         for fw, expected_wf in (("stock", CLEAN), ("waveform", FAST)):

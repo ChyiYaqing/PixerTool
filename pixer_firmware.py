@@ -114,15 +114,15 @@ PATCHES = (
     # r1 points at the name (the literal below); stock copied a zero template.
     # The display task runs it, from the same queue as the #MOVE# message, so
     # the area it keeps in S is the one this upload's refresh reads. A whole
-    # panel load also turns the upload reply from "#end0#" into "#end1#" (below).
+    # panel load also puts bytes 2 and 3 of its name into the upload reply (below).
     #   ldmia  r1!, {r2, r3}       ; x | y << 16, w | h << 16; r1 = name + 8
     #   tst.w  r2, #0xf800         ; x < 2048: a rectangle
     #   beq    1f
     #   ldr    r0, =panel_size
     #   ldr    r3, [r0]            ; otherwise the whole panel, as stock
+    #   lsrs   r2, r2, #16
+    #   strh.w r2, [r1, #264]      ; the reply's mark, 0x20006bac
     #   movs   r2, #0
-    #   movs   r0, #'1'
-    #   strb.w r0, [r1, #264]      ; the reply's digit, 0x20006bac
     # 1: add   r0, sp, #0x14
     #   stm    r0!, {r2, r3}
     #   strd   r2, r3, [r1, #-52]  ; S
@@ -131,7 +131,7 @@ PATCHES = (
     (
         0x3DF0,
         "0a6805a802604f6847600b890381c64803884288adf818303e49adf81a20",
-        "0cc912f4784f05d0c74803680022312081f8080105a80cc041e90d233d49",
+        "0cc912f4784f05d0c7480368120ca1f80821002205a80cc041e90d233d49",
     ),
     # Literal read at 0x200085ea: the area template 0x2001f050 becomes the name.
     (0x3F00, "50f00120", "9c6a0020"),
@@ -174,12 +174,51 @@ PATCHES = (
     (0x237E, "306850b90120202588f80000", "012088f80000306838b92025"),
     # The reply to an upload, "#end1#" at 0x20006ba8, starts as "#end0#": until
     # a whole picture has been loaded since the frame started, the display
-    # controller's memory holds nothing of the panel's picture. The digit is set
-    # when the first block of a whole picture loads, so a whole upload cut off
-    # after it still leaves "#end1#"; PixerTool forgets its copy of the panel
-    # before every upload, so its next update sends the whole picture anyway.
+    # controller's memory holds nothing of the panel's picture. The first block of
+    # a whole picture replaces the last two bytes, the mark, with two bytes of its
+    # name: PixerTool picks them at random, the app's "imagebin" gives "ag".
+    # PixerTool forgets its copy of the panel before every upload, so after one cut
+    # short its next update sends the whole picture anyway.
     # The app reads the reply's 6 bytes without looking at them.
     (0x23AC, "31", "30"),
+    # The end of every upload, 0x200068ea, finished or cut short: add 2 to the
+    # mark's second byte, then send the string from where it is, not from a copy.
+    # A computer whose last reply had another mark then sees that someone else
+    # uploaded in between. The byte is odd from the start and PixerTool picks odd
+    # ones, as "g" is, so it never becomes 0, which would end the string.
+    #   adr    r5, 0x20006ba8
+    #   ldrb   r0, [r5, #5]
+    #   adds   r0, #2
+    #   strb   r0, [r5, #5]
+    #   b      0x200067c4          ; send the string at r5, as stock
+    #   nop
+    (0x20EA, "04adaea1284610f006fe66e7", "afa568790230687167e700bf"),
+    # Restart, 0x20011bb4: hibernate, then boot by timer. Stock sleeps 330 ticks
+    # (10 ms) of the 32768 Hz clock. "reset" now takes a number of seconds from the
+    # 9th byte of the command ("resetin 600"), and sleeps that plus one second.
+    # The command buffer is zeroed before each read, so plain "reset" reads 0.
+    # 131070 seconds is the most that fits. Nothing here returns.
+    #   bl     0x20018774          ; atoi
+    #   adds   r0, #1              ; 0x20011bb8
+    #   lsls   r0, r0, #15
+    #   movs   r1, #0
+    #   bl     0x20014f8c          ; wake after r1:r0 ticks
+    #   movs   r0, #1
+    #   bl     0x20018b4c          ; wake by timer
+    #   bl     0x2001c13c          ; hibernate
+    (
+        0xD3B4,
+        "08b54ff4a570002103f0e6f9012006f0c3ff0af0b9fa08bd",
+        "06f0defd0130c003002103f0e5f9012006f0c2ff0af0b8fa",
+    ),
+    # The reset command, 0x20004fd2.
+    #   add    r0, sp, #32         ; the command + 8
+    #   bl     0x20011bb4
+    (0x7D2, "0cf0effdfee7", "08a80cf0eefd"),
+    # A Wi-Fi drop that restarts the frame, 0x200061b2: no number to read.
+    #   movs   r0, #0
+    #   bl     0x20011bb8
+    (0x19B2, "0bf0fffcfee7", "00200bf000fd"),
     # sendFile, 0x20004c34, after atoi of the size. Stock opened the file and,
     # once that many bytes were written, made it the slot to boot, whatever the
     # size. A path or size that TCP split reads as a small size: "/sys/mcuimg"
@@ -233,10 +272,11 @@ PATCHES = (
 # The app reads the middle field (170206-1) to decide on updates; it is kept.
 VERSION_OFFSET = 0x1A74C
 STOCK_VERSION = "GBT_170206-1_7.8A"
-PATCHED_VERSION = "GBT_170206-1_PXU{slot}"
+PATCHED_VERSION = "GBT_170206-1_PXV{slot}"
 # The letter before the slot: T for images that only name their slot (2026-12-18
-# I and J), U from the one whose sendFile refuses a size under 16 KiB.
-RUNNING_VERSION = re.compile(r"GBT_170206-1_PX([TU])([23])")
+# I and J), U from the one whose sendFile refuses a size under 16 KiB, V from the
+# one that marks each upload and sleeps on "resetin".
+RUNNING_VERSION = re.compile(r"GBT_170206-1_PX([TUV])([23])")
 
 # sendFile makes the slot it wrote the one the bootloader starts. Stock firmware
 # cannot say which slot it runs: its mcuImage query is unreachable, because the

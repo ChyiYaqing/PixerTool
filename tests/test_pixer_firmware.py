@@ -23,8 +23,8 @@ SPEC.loader.exec_module(pixer_firmware)
 STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
 # sha256 of the patched images whose disassembly was reviewed, by slot.
 PATCHED_SHA256 = {
-    2: "b05f1c0b59e2e4de8b6c13c074e1bd77612a1e600a94f79dc2ba921097fce9ef",
-    3: "3be1dc6bd04acf544ac0a96ae6f95b85f29fdc8e28f9d6819957234658dd49fd",
+    2: "0a7624ef07dde1043767ea7adb53e198beb1fcc1a9cb43cc86f3124d708e86ec",
+    3: "c0b11f8cb1096b5a34cb8c55ad182785eb078b3aa00f9419322dcb721e8b6bc7",
 }
 STOCK_VERSION = pixer_firmware.STOCK_VERSION.encode()
 
@@ -45,7 +45,7 @@ class PatchTests(unittest.TestCase):
         digest = hashlib.sha256(stock).hexdigest()
         with unittest.mock.patch.object(pixer_firmware, "STOCK_SHA256", digest):
             patched = pixer_firmware.patch(stock, 2)
-        self.assertEqual(patched[version : version + len(STOCK_VERSION)], b"GBT_170206-1_PXU2")
+        self.assertEqual(patched[version : version + len(STOCK_VERSION)], b"GBT_170206-1_PXV2")
         for slot in (1, 4, 10, 2.0, "3", True):
             with self.subTest(slot=slot), self.assertRaises(ValueError):
                 pixer_firmware.patch(stock, slot)
@@ -63,19 +63,20 @@ class PatchTests(unittest.TestCase):
                 patched = pixer_firmware.patch(stock, slot)
                 self.assertEqual(hashlib.sha256(patched).hexdigest(), PATCHED_SHA256[slot])
                 changed = sum(a != b for a, b in zip(stock, patched))
-                self.assertEqual((len(patched), changed), (len(stock), 204))
+                self.assertEqual((len(patched), changed), (len(stock), 252))
 
 
 class RunningSlotTests(unittest.TestCase):
     def test_reads_the_slot_from_a_patched_image_only(self):
-        for letter in "TU":
+        for letter in "TUV":
             self.assertEqual(pixer_firmware.running_slot(f"GBT_170206-1_PX{letter}2"), 2)
             self.assertEqual(pixer_firmware.running_slot(f"GBT_170206-1_PX{letter}3"), 3)
-        for other in ("GBT_170206-1_7.8A", "GBT_170206-1_PXT4", "GBT_170206-1_PXV2", ""):
+        for other in ("GBT_170206-1_7.8A", "GBT_170206-1_PXT4", "GBT_170206-1_PXW2", ""):
             self.assertIsNone(pixer_firmware.running_slot(other))
 
     def test_only_images_from_u_refuse_a_short_size(self):
         self.assertTrue(pixer_firmware.refuses_short_size("GBT_170206-1_PXU2"))
+        self.assertTrue(pixer_firmware.refuses_short_size("GBT_170206-1_PXV2"))
         for other in ("GBT_170206-1_PXT2", "GBT_170206-1_7.8A", ""):
             self.assertFalse(pixer_firmware.refuses_short_size(other))
 
@@ -255,7 +256,7 @@ class SlotTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(install.call_args.args[:2], (b"patched" + other.encode(), f"/sys/mcuimg{other}.bin"))
                 self.assertEqual(install.call_args.kwargs, {"pad_path": padded})
-                self.assertIn(f"GBT_170206-1_PXU{other}", out)
+                self.assertIn(f"GBT_170206-1_PXV{other}", out)
 
     def test_refuses_the_slot_the_frame_reports_running(self):
         code, install, out = self.run_main("--install", "--slot", "3", mcu="GBT_170206-1_PXT3")
@@ -313,7 +314,7 @@ class SlotTests(unittest.TestCase):
         code, install, out = self.run_main("--install", "--slot", "2")
         self.assertEqual(code, 0)
         self.assertEqual(install.call_args.args[:2], (b"patched2", "/sys/mcuimg2.bin"))
-        self.assertIn("will report GBT_170206-1_PXU2", out)
+        self.assertIn("will report GBT_170206-1_PXV2", out)
         code, install, out = self.run_main("--restore", "--slot", "3")
         self.assertEqual(code, 0)
         self.assertEqual(install.call_args.args[:2], (stock, "/sys/mcuimg3.bin"))
