@@ -904,8 +904,7 @@ def render(ctx):
 from pixer import FRAME_BYTES
 
 def render(ctx):
-    byte = random.randint(0, 255)
-    return bytes([byte]) * FRAME_BYTES
+    return random.randbytes(FRAME_BYTES)
 """
             app_dir, _ = self._create_app(Path(tmp), "noisy-app", code)
             report = check_app(app_dir, expected_id="noisy-app")
