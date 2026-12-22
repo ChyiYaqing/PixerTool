@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import zlib
@@ -1319,6 +1320,40 @@ class TransferFailureTests(unittest.TestCase):
         self.assertIn("connection to Pixer was lost", message)
         self.assertIn("2097152 bytes", message)
         self.assertIn("--setup-wifi", message)
+
+    def test_upload_outlasts_a_stall_longer_than_the_connect_timeout(self):
+        # Wi-Fi loss makes TCP back off for seconds while the frame waits with
+        # its window open; the upload should ride that out, not give up.
+        payload = b"\x11" * (8 * 1024 * 1024)
+        expected = len(pixer_upload.file_header(len(payload))) + len(payload) + len(b"#MOVE#d")
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+
+        def stall_then_read():
+            connection, _ = listener.accept()
+            with connection:
+                time.sleep(0.5)
+                received = 0
+                while received < expected:
+                    data = connection.recv(1024 * 1024)
+                    if not data:
+                        return
+                    received += len(data)
+                connection.sendall(b"#end1#")
+
+        worker = threading.Thread(target=stall_then_read, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(listener.close)
+
+        ack = pixer_upload.upload_payload(
+            payload, "127.0.0.1", port, connect_timeout=0.1, progress_stream=io.StringIO()
+        )
+        self.assertEqual(ack, b"#end1#")
 
     def test_waveform_rides_on_the_move_command(self):
         sock = ScriptedSocket({b"#MOVE#3": [b"#end1#"]})
