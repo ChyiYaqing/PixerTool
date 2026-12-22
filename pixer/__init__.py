@@ -21,10 +21,11 @@ leaves a ghost of the old picture there. A new picture is one with no copy to
 compare with, or one whose change covers over half the panel or is too tall
 for a rectangle.
 
-A frame running firmware from pixer_firmware.py since 2026-12-18 (PXU in its
-mcuVersion) reports a rectangle that reached it after a restart, before any
-whole picture: the rest of the panel is then gone, so the whole picture follows
-at once with one flash.
+A frame running firmware from pixer_firmware.py since 2026-12-18 (PXU or PXV in
+its mcuVersion) reports a rectangle that reached it after a restart, before any
+whole picture. PXV also reports one that follows an upload from another computer.
+The rest of the panel is then gone, so the whole picture follows at once with one
+flash.
 
 Flash-free updates leave a faint ghost that builds up, and on other firmware
 the panel can lose its picture when the frame restarts, which the frame
@@ -39,8 +40,10 @@ flashes.
 
 The panel's current picture is the copy every PixerTool upload on this
 computer keeps (pixer_upload.SHOWN_PATH), named after its frame and read under
-the same lock. An upload from another computer is not noticed, so run every
-sender for a frame on one computer, all with the same address for it. With no
+the same lock. An upload from another computer is noticed only by PXV firmware,
+and only at the next rectangle: showing the same picture again sends nothing. On
+other firmware, run every sender for a frame on one computer, all with the same
+address for it. With no
 copy for this frame, as on the first run, the next update sends the whole
 picture.
 
@@ -151,6 +154,7 @@ class Shown(NamedTuple):
     picture: bytes  # the packed frame
     full_at: Optional[float]  # when Pixer.show last redrew it with a flash (time.time()), None if unknown
     fast: int  # flash-free updates Pixer.show has sent since then
+    reply: Optional[bytes] = None  # the frame's answer to the upload that left it
 
 
 @dataclass(frozen=True)
@@ -368,7 +372,10 @@ def shown_frame(frame: str) -> Optional[Shown]:
                 raise ValueError
         except (KeyError, ValueError):  # written by an upload that is not Pixer.show
             full_at, fast = None, 0
-        return Shown(_pixer.pack_4bit(levels, width, height), full_at, fast)
+        reply = bytes.fromhex(texts[b"mark"].decode("ascii")) if b"mark" in texts else None
+        if reply is not None and len(reply) != _pixer.ACK_SIZE:
+            return None
+        return Shown(_pixer.pack_4bit(levels, width, height), full_at, fast, reply)
     except (OSError, ValueError, KeyError, struct.error, zlib.error):
         return None
 
@@ -895,6 +902,7 @@ class Pixer:
             if multi_region and shown is not None:
                 updates = _region_updates(shown.picture, current, self.firmware, update)
             self._check_battery()
+            before = shown.reply if shown is not None else None
             # One lock for the whole batch. upload_payload invalidates the old
             # cache before sending; publish the new frame only after every ACK.
             for part in updates:
@@ -907,21 +915,24 @@ class Pixer:
                     waveform=part.waveform,
                     region=part.region,
                 )
-                if planned and part.region is not None and reply == _pixer.RESTARTED_ACK:
-                    # The frame restarted since its last whole picture: the rest of the panel is gone.
+                if planned and part.region is not None and not _pixer.panel_kept(reply, before):
+                    # The frame restarted, or another computer uploaded: the rest of the panel is gone.
                     # send() keeps to the rectangle it was given; its copy of the panel is already forgotten.
                     update = Update("full", None, REPLACE, len(current))
                     updates = (update,)
-                    _pixer.upload_payload(current, self.host, self.port, progress_stream=io.StringIO(), waveform=REPLACE)
+                    reply = _pixer.upload_payload(
+                        current, self.host, self.port, progress_stream=io.StringIO(), waveform=REPLACE
+                    )
                     break
+                before = reply
             if update.waveform in (REPLACE, CLEAN):
                 notes = {"full-at": repr(time.time()), "fast": "0"}
             elif planned and shown is not None and shown.full_at is not None:  # FAST keeps prior flash timestamp when known
                 notes = {"full-at": repr(shown.full_at), "fast": str(shown.fast + len(updates))}
             else:  # not counting: send's other waveforms, or show with no limits on a picture from another upload
-                notes = None
+                notes = {}
             if planned or update.region is None:  # after send's rectangle, the rest of the panel is not known
-                _pixer.remember_shown(current, width, height, frame, notes)
+                _pixer.remember_shown(current, width, height, frame, {**notes, "mark": reply.hex()})
         return updates
 
     def _check_battery(self) -> None:

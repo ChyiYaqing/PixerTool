@@ -83,7 +83,7 @@ class ImageFormatTests(unittest.TestCase):
         if "No match for section 'stream_group" in message:
             self.skipTest(message)
         self.assertEqual(status, 200, message)
-        payload, width, height, _ = mocks["remember_shown"].call_args.args
+        payload, width, height, *_ = mocks["remember_shown"].call_args.args
         self.assertEqual((width, height), (1404, 1872))
         self.assertEqual(len(payload), 1_314_144)
         self.assertEqual(mocks["upload_payload"].call_args.args, (payload, "10.0.0.5", 6000))
@@ -147,7 +147,9 @@ class WebUploadTests(unittest.TestCase):
         self.assertFalse(path.exists())
         upload = self.mocks["upload_payload"]
         self.assertEqual(upload.call_args.args, (b"payload", "10.0.0.5", 6000))
-        self.mocks["remember_shown"].assert_called_once_with(b"payload", 1872, 1404, "10.0.0.5:6000")
+        self.mocks["remember_shown"].assert_called_once_with(
+            b"payload", 1872, 1404, "10.0.0.5:6000", {"mark": b"#end1#".hex()}
+        )
 
     def test_the_shown_image_is_served_fresh(self):
         pixer.SHOWN_PATH.unlink(missing_ok=True)

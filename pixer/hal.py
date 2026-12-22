@@ -182,6 +182,7 @@ class PixerRenderer(DisplayRenderer):
         self.partial_waveform = partial_waveform
         self._initialized = False
         self._battery: Optional[tuple[float, int]] = None
+        self._reply: Optional[bytes] = None  # to the last upload
 
     def Init(self) -> None:
         if self.probe:
@@ -245,7 +246,7 @@ class PixerRenderer(DisplayRenderer):
 
     def _write_full(self, raw: bytes, waveform: str, degraded: bool, reason: Optional[str]) -> FlushResult:
         """Upload the whole buffer; the caller holds the frame lock."""
-        _pixer.upload_payload(
+        self._reply = _pixer.upload_payload(
             raw,
             self.host,
             self.port,
@@ -253,7 +254,8 @@ class PixerRenderer(DisplayRenderer):
             waveform=waveform,
             region=None,
         )
-        _pixer.remember_shown(raw, PANEL_WIDTH, PANEL_HEIGHT, _pixer.frame_id(self.host, self.port))
+        frame, notes = _pixer.frame_id(self.host, self.port), {"mark": self._reply.hex()}
+        _pixer.remember_shown(raw, PANEL_WIDTH, PANEL_HEIGHT, frame, notes)
         return FlushResult("full", None, degraded, reason, len(raw), None)
 
     def FlushFull(self, buffer: BufferLike) -> FlushResult:
@@ -288,9 +290,10 @@ class PixerRenderer(DisplayRenderer):
                 waveform=self.partial_waveform,
                 region=area,
             )
-            if reply == _pixer.RESTARTED_ACK:
-                reason = "the frame restarted since its last full refresh, so the rest of the panel was gone"
+            if not _pixer.panel_kept(reply, self._reply):
+                reason = "the frame restarted or took another upload since the last flush, so the rest of the panel was gone"
                 return self._write_full(raw, self.full_waveform, degraded=True, reason=reason)
+            self._reply = reply
         return FlushResult("partial", area, False, None, len(chunk), None)
 
 
