@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from PIL import ImageFont
+from PIL import Image, ImageFont
 
 from pixer import FAST, REPLACE, changed_box, encode_image, plan
 from pixer.draw import wrap
@@ -38,6 +38,9 @@ class WindowSeatTests(unittest.TestCase):
         self.assertEqual(sorted(path.name[:2] for path in (APP / "views").glob("*.jpg")), [f"{hour:02d}" for hour in range(24)])
         self.assertEqual(len(list((APP / "views").glob("[0-2][0-9]-*.jpg"))), 24)
         self.assertEqual(len(captions), 24)
+        for path in (APP / "views").glob("*.jpg"):
+            with Image.open(path) as photo:
+                self.assertEqual(photo.size, (512, 848), path.name)
         for language, name in (("en", "clock-type.ttf"), ("zh", "caption-type-zh.ttf")):
             blank = bytes(ImageFont.truetype(str(APP / name), 48).getmask("\uffff"))  # what a missing character looks like
             for hour, caption in enumerate(captions):
@@ -45,10 +48,24 @@ class WindowSeatTests(unittest.TestCase):
                     place, about = caption[language]
                     self.assertLessEqual(ImageFont.truetype(str(APP / name), 48).getlength(place), 720)
                     self.assertEqual(wrap(about, ImageFont.truetype(str(APP / name), 34), 720), about.split("\n"))
+                    self.assertEqual(len(about.split("\n")), 2)
                     for char in set(place + about) - {" ", "\n"}:
                         self.assertNotEqual(bytes(ImageFont.truetype(str(APP / name), 48).getmask(char)), blank, char)
 
-    def test_the_date_has_every_chinese_character(self):
+    def test_the_sixth_week_of_a_month_fits(self):
+        for language in ("en", "zh"):
+            with self.subTest(language=language):
+                box = changed_box(*(render(f"2026-08-{day}T10:08:00", language=language) for day in (30, 31)))
+                self.assertGreater(box.x, RIGHT_OF_WINDOW)
+                self.assertLess(box.x + box.width, 1840)
+                self.assertGreater(box.y + box.height, 1300)  # the mark on the 31st, alone in the sixth row
+                self.assertLess(box.y + box.height, 1360)
+
+    def test_the_date_has_every_character(self):
+        face = ImageFont.truetype(str(APP / "clock-type.ttf"), 70)
+        dates = "".join(f"{datetime(2026, month, day):%a%b}" for month in range(1, 13) for day in range(1, 8))
+        for char in set(dates + "0123456789,"):
+            self.assertNotEqual(bytes(face.getmask(char)), bytes(face.getmask("\uffff")), char)
         source = (APP / "app.py").read_text(encoding="utf-8")
         face = ImageFont.truetype(str(APP / "caption-type-zh.ttf"), 88)
         for char in {char for char in source if "\u4e00" <= char <= "\u9fff"}:
@@ -57,7 +74,7 @@ class WindowSeatTests(unittest.TestCase):
             render("2026-12-23T10:08:00", language="xx")
 
     def test_every_new_hour_redraws_the_whole_panel(self):
-        midnight = datetime.fromisoformat("2026-12-23T00:00:00+00:00")
+        midnight = datetime.fromisoformat("2027-01-01T00:00:00+00:00")  # the first hour also changes the year
         hours = [midnight + timedelta(hours=hour) for hour in range(24)]
         with ThreadPoolExecutor(4) as pool:  # each render is a process of its own
             before = list(pool.map(lambda hour: render(hour - timedelta(seconds=1)), hours))
