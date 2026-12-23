@@ -1,4 +1,4 @@
-"""Developer tool: draw the cabin wall, the window's frame and the blank boarding pass. Needs NumPy; the app does not.
+"""Developer tool: draw the cabin wall and the window's frame. Needs NumPy; the app does not.
 
 Usage: python make_cabin.py
 """
@@ -10,8 +10,6 @@ from PIL import Image, ImageDraw
 
 PANEL = (1872, 1404)
 CENTRE = (400, 622)  # of the window
-CARD = (860, 96, 1802, 1336)  # the boarding pass: left, top, right, bottom
-TEAR = 716  # y of its dotted line
 
 
 def oval(half_width, half_height):
@@ -23,28 +21,8 @@ def oval(half_width, half_height):
     return (f - 1) / np.maximum(slope, 1e-6)
 
 
-def boarding_pass(picture):
-    """The outline of a card as tall as the window, torn along a dotted line. The app prints on it."""
-    left, top, right, bottom = CARD
-    big = Image.new("L", (PANEL[0] * 4, PANEL[1] * 4), 0)
-    draw = ImageDraw.Draw(big)
-
-    def box(*edges):
-        return [edge * 4 for edge in edges]
-
-    draw.rounded_rectangle(box(left, top, right, bottom), 44 * 4, fill=255)
-    draw.rounded_rectangle(box(left + 5, top + 5, right - 5, bottom - 5), 39 * 4, fill=0)
-    for x in (left, right):
-        inward = (-90, 90) if x == left else (90, 270)
-        draw.rectangle(box(x - 6, TEAR - 30, x + 6, TEAR + 30), fill=0)
-        draw.arc(box(x - 32, TEAR - 32, x + 32, TEAR + 32), *inward, fill=255, width=20)
-    for x in range(left + 54, right - 60, 34):
-        draw.rounded_rectangle(box(x, TEAR - 2.5, x + 16, TEAR + 2.5), 10, fill=255)
-    picture.paste(0, (0, 0), big.resize(PANEL, Image.LANCZOS))
-
-
 def cabin(name):
-    """The wall, the window's frame with a clear hole for the glass, and the boarding pass."""
+    """The wall and the window's frame with a clear hole for the glass."""
     wall = 255.0  # the panel's cleanest level: no dithering, and the least ghost
     x, y = np.meshgrid(np.arange(PANEL[0]) - CENTRE[0], np.arange(PANEL[1]) - CENTRE[1])
     outer, inner, glass = oval(346, 526), oval(300, 468), oval(256, 424)
@@ -74,7 +52,6 @@ def cabin(name):
     draw = ImageDraw.Draw(picture)
     left, top = CENTRE[0] - 105, CENTRE[1] - 488
     draw.rounded_rectangle((left, top, left + 210, top + 24), 9, fill=221, outline=119, width=2)
-    boarding_pass(picture)
     # Inside the glass the frame only tints the view: a pale rim, brighter at the upper left.
     clear = np.clip(0.5 - glass, 0, 1)
     rim = np.clip(1 + glass / 12, 0, 1) ** 0.5 * (glass > -12) * np.clip(0.30 - x / 256 * 0.12 - y / 384 * 0.12, 0, 1)

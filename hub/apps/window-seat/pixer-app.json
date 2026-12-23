@@ -3,8 +3,8 @@
   "id": "window-seat",
   "name": "Window Seat",
   "version": "1.0.0",
-  "summary": "A boarding-pass clock beside an aircraft window: a photo from the air each hour, a colon that blinks each second.",
-  "description": "On the left, an aircraft window with one of 24 photographs taken from aircraft, a new one each hour: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, with a caption that says where it is. On the right, a boarding pass with the time, UTC offset, date, weekday, ISO week and day of the year. With pixer-hub run --every 0.01 and partial firmware the colon blinks once a second in a small flash-free rectangle. Set blink to false when it runs from cron. Works offline. The code is MIT; the photographs are public domain, CC0 or CC BY, credited in CREDITS.md; the fonts are under the SIL Open Font License.",
+  "summary": "A clock and calendar beside an aircraft window: a photo from the air each hour, a colon that blinks each second.",
+  "description": "On the left, an aircraft window with one of 24 photographs taken from aircraft, a new one each hour: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, with a caption that says where it is. On the right, the date, the time in large figures and a calendar of the month. With pixer-hub run --every 0.01 and partial firmware the colon blinks once a second in a small flash-free rectangle. Set blink to false when it runs from cron. Works offline. The code is MIT; the photographs are public domain, CC0 or CC BY, credited in CREDITS.md; the fonts are under the SIL Open Font License.",
   "author": "Pixer Community",
   "license": "MIT",
   "entry": "app.py:render",
@@ -27,7 +27,7 @@
       "name": "language",
       "type": "string",
       "default": "en",
-      "help": "Language of the boarding pass and the caption: en or zh."
+      "help": "Language of the date, the calendar and the caption: en or zh."
     },
     {
       "name": "blink",

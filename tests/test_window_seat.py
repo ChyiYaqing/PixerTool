@@ -48,7 +48,7 @@ class WindowSeatTests(unittest.TestCase):
                     for char in set(place + about) - {" ", "\n"}:
                         self.assertNotEqual(bytes(ImageFont.truetype(str(APP / name), 48).getmask(char)), blank, char)
 
-    def test_the_pass_has_every_chinese_character(self):
+    def test_the_date_has_every_chinese_character(self):
         source = (APP / "app.py").read_text(encoding="utf-8")
         face = ImageFont.truetype(str(APP / "caption-type-zh.ttf"), 88)
         for char in {char for char in source if "\u4e00" <= char <= "\u9fff"}:
@@ -87,8 +87,7 @@ class WindowSeatTests(unittest.TestCase):
     def test_time_zone_and_steady_colon(self):
         steady = {"preview": False, "blink": "false"}
         local = render("2026-12-23T16:30:01", timezone="Asia/Shanghai", **steady)
-        box = changed_box(local, render("2026-12-24T00:30:00", timezone="UTC", **steady))
-        self.assertLess(box.y + box.height, 300)  # the same but for UTC+8 and UTC+0 at the top of the pass
+        self.assertEqual(local, render("2026-12-24T00:30:00", timezone="UTC", **steady))
         with self.assertRaisesRegex(RenderError, "Invalid/Zone"):
             render("2026-12-23T16:30:00", timezone="Invalid/Zone")
 

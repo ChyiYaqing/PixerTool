@@ -1,10 +1,11 @@
-"""A clock on a boarding pass beside an aircraft window. The view changes each hour and the colon blinks each second.
+"""A clock and a calendar beside an aircraft window. The view changes each hour and the colon blinks each second.
 
 views/ holds one photograph for each hour, credited in CREDITS.md. The cabin is drawn ahead of time by make_cabin.py.
 """
 
 from __future__ import annotations
 
+import calendar
 import json
 import time
 from datetime import datetime, timezone
@@ -17,14 +18,11 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 # x, y, width, height. The rectangle around a new view and the new time covers over half the panel, so the SDK
 # redraws the panel with its flash and no ghost of the old view stays.
 GLASS = (144, 198, 512, 848)
-COLUMNS = (904, 1392, 1758)  # the left edge of each printed column, and the right edge of the last
-TIME_BASELINE, COLON_YS = 580, (414, 518)
+COLUMN = (880, 1800)  # the left and right edge of the clock and the calendar
+TIME_BASELINE, COLON_YS = 570, (391, 501)
 CAPTION = (400, 1236)  # below the window: the middle, and the baseline of the place
-GRAY = 85  # of the labels, one of the panel's 16 grays
-LABELS = {
-    "en": ("LOCAL TIME", "DATE", "DAY", "WEEK", "DAY OF YEAR"),
-    "zh": ("当地时间", "日期", "星期", "周数", "今年第几天"),
-}
+GRAY, LIGHT = 85, 119  # two of the panel's 16 grays
+WEEKDAYS = {"en": "MTWTFSS", "zh": "一二三四五六日"}
 BAYER = (
     0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
     12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
@@ -67,62 +65,52 @@ def write_caption(image: Image.Image, assets: Path, hour: int, language: str) ->
         draw.text((middle, y + 54 + 46 * row), line, font=small, fill=GRAY, anchor="ms")
 
 
-def zone_name(local: datetime) -> str:
-    """"UTC+8", "UTC-3:30"."""
-    minutes = round(local.utcoffset().total_seconds() / 60)
-    hours, rest = divmod(abs(minutes), 60)
-    return f"UTC{'-' if minutes < 0 else '+'}{hours}{f':{rest:02d}' if rest else ''}"
-
-
-def write_pass(image: Image.Image, assets: Path, local: datetime, language: str, colon: bool) -> None:
-    """Print the time and date on the boarding pass."""
+def write_clock(image: Image.Image, assets: Path, local: datetime, language: str, colon: bool) -> None:
+    """The date in one line, the time below it as large as it fits, and the month with today marked."""
     draw = ImageDraw.Draw(image)
-    left, middle, right = COLUMNS
     latin, chinese = str(assets / "clock-type.ttf"), str(assets / "caption-type-zh.ttf")
-    small, large, huge = (ImageFont.truetype(latin, size) for size in (40, 112, 322))
-    small_zh, large_zh = (ImageFont.truetype(chinese, size) for size in (40, 88))
+    left, right = COLUMN
+    weekdays = WEEKDAYS[language]
+    if language == "zh":
+        date = f"{local.month}月{local.day}日 周{weekdays[local.weekday()]}"
+    else:
+        date = f"{local:%a}, {local:%b} {local.day}"
+    x = left + 8
+    for ascii_part, run in groupby(date, str.isascii):
+        part, face = "".join(run), ImageFont.truetype(latin, 70) if ascii_part else ImageFont.truetype(chinese, 64)
+        # The Chinese face is lighter than the figures beside it; the stroke evens them out.
+        draw.text((x, 220), part, font=face, fill=GRAY, anchor="ls", stroke_width=0 if ascii_part else 1, stroke_fill=GRAY)
+        x += face.getlength(part)
 
-    def label(x: float, y: int, text: str) -> None:
-        for char in text:  # spaced out, as on a ticket
-            face = small if char.isascii() else small_zh
-            draw.text((x, y), char, font=face, fill=GRAY, anchor="ls")
-            x += face.getlength(char) + 5
-
-    def value(x: float, y: int, text: str) -> None:
-        x -= draw.textbbox((0, 0), text[0], font=large if text[0].isascii() else large_zh, anchor="ls")[0]  # ink on the column's edge
-        for ascii_part, run in groupby(text, str.isascii):
-            part, face = "".join(run), large if ascii_part else large_zh
-            # The Chinese face is lighter than the figures beside it; the stroke evens them out.
-            draw.text((x, y), part, font=face, fill=0, anchor="ls", stroke_width=0 if ascii_part else 1, stroke_fill=0)
-            x += face.getlength(part)
-
-    time_label, date_label, day_label, week_label, year_day_label = LABELS[language]
-    zone = zone_name(local)
-    label(left, 210, time_label)
-    label(right - sum(small.getlength(char) + 5 for char in zone) + 5, 210, zone)
+    huge = ImageFont.truetype(latin, 345)
     # Each digit sits in a cell as wide as the widest, so a new minute moves nothing else.
     cell = max(huge.getlength(digit) for digit in "0123456789")
-    for x, digit in zip((left, left + cell, right - 2 * cell, right - cell), f"{local:%H%M}"):
+    first, last = left - 24, right + 24  # the cells reach past the column, the ink does not
+    for x, digit in zip((first, first + cell, last - 2 * cell, last - cell), f"{local:%H%M}"):
         draw.text((x + cell / 2, TIME_BASELINE), digit, font=huge, fill=0, anchor="ms")
     if colon:
-        dot = Image.new("L", (176, 176))  # drawn larger and shrunk, for a smooth edge
-        ImageDraw.Draw(dot).ellipse((0, 0, 175, 175), fill=255)
-        dot = dot.resize((44, 44), Image.LANCZOS)
         for y in COLON_YS:
-            image.paste(0, ((left + right) // 2 - 22, y - 22), dot)
-    if language == "zh":
-        date, day = f"{local.month}月{local.day}日", "周" + "一二三四五六日"[local.weekday()]
-    else:
-        date, day = f"{local.day} {local:%b}".upper(), f"{local:%a}".upper()
-    fields = (
-        (left, 846, date_label, date),
-        (middle, 846, day_label, day),
-        (left, 1102, week_label, str(local.isocalendar()[1])),
-        (middle, 1102, year_day_label, str(local.timetuple().tm_yday)),
-    )
-    for x, y, name, text in fields:
-        label(x, y, name)
-        value(x, y + 108, text)
+            disc(image, (left + right) // 2, y, 22)
+
+    head = ImageFont.truetype(chinese if language == "zh" else latin, 38)
+    number = ImageFont.truetype(latin, 54)
+    step = (right - left) / 7
+    for column, name in enumerate(weekdays):
+        draw.text((left + step * (column + 0.5), 765), name, font=head, fill=LIGHT, anchor="ms")
+    for row, week in enumerate(calendar.Calendar().monthdayscalendar(local.year, local.month)):  # up to six, from Monday
+        for column, day in enumerate(week):
+            if day:
+                x, y = left + step * (column + 0.5), 860 + 92 * row
+                if day == local.day:
+                    disc(image, round(x), y - 19, 43)
+                fill = 255 if day == local.day else LIGHT if column > 4 else 0
+                draw.text((x, y), str(day), font=number, fill=fill, anchor="ms")
+
+
+def disc(image: Image.Image, x: int, y: int, radius: int) -> None:
+    dot = Image.new("L", (radius * 8, radius * 8))  # drawn larger and shrunk, for a smooth edge
+    ImageDraw.Draw(dot).ellipse((0, 0, radius * 8 - 1, radius * 8 - 1), fill=255)
+    image.paste(0, (x - radius, y - radius), dot.resize((radius * 2, radius * 2), Image.LANCZOS))
 
 
 def local_time(now: datetime, name: str, preview: bool) -> datetime:
@@ -146,7 +134,7 @@ def next_colon(state: Path) -> bool:
 
 def render(ctx) -> Image.Image:
     language = ctx.config["language"]
-    if language not in LABELS:
+    if language not in WEEKDAYS:
         raise ValueError(f"language must be en or zh, not {language!r}")
     now, blink = ctx.now, ctx.config["blink"] and not ctx.preview
     if blink:  # draw the next second and hand it over as it starts, so the beat does not depend on how long drawing takes
@@ -160,7 +148,7 @@ def render(ctx) -> Image.Image:
     image.paste(gray, (0, 0), cover)
     write_caption(image, ctx.assets_dir, local.hour, language)
     colon = next_colon(ctx.data_dir / "colon") if blink else True
-    write_pass(image, ctx.assets_dir, local, language, colon)
+    write_clock(image, ctx.assets_dir, local, language, colon)
     image = dither(image)
     if blink:
         time.sleep(max(0.0, beat - time.time()))

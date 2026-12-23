@@ -1,6 +1,6 @@
 # Window Seat
 
-A clock beside an aircraft window. Each hour the window shows another photograph taken from an aircraft: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, 24 in all, with a caption below that says where it is. Beside it a boarding pass shows the time, the UTC offset, the date, the weekday, the ISO week and the day of the year. The colon blinks once a second.
+A clock beside an aircraft window. Each hour the window shows another photograph taken from an aircraft: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, 24 in all, with a caption below that says where it is. Beside it are the date, the time in large figures, and a calendar of the month with today marked; weeks start on Monday. The colon blinks once a second.
 
 ## Run
 
@@ -27,7 +27,7 @@ pixer-hub cron window-seat --host 192.168.1.42 --set blink=false
 | Name | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `timezone` | string | empty | IANA time zone such as `Asia/Shanghai`. Empty uses the time zone of the computer that runs the app. A computer without time zone data needs `pip install tzdata` for a name. |
-| `language` | string | `en` | Language of the boarding pass and the caption below the window, `en` or `zh`. |
+| `language` | string | `en` | Language of the date, the calendar and the caption below the window, `en` or `zh`. |
 | `blink` | boolean | `true` | Blink the colon each second. `false` keeps it on. |
 
 ## Preview
@@ -40,8 +40,8 @@ The preview is drawn at `preview_at` in UTC, with the colon on.
 
 ## Photographs and type
 
-No network at run time. The photographs in `views/` are public domain, CC0 or CC BY, from Wikimedia Commons; [CREDITS.md](CREDITS.md) names each author, source and licence. A file belongs to the hour its name starts with. To use your own, overwrite one in `hub/apps/window-seat/views` with a 512x848 JPEG, keep its name, and build and install your copy. Its caption is in `views/captions.json`, hour by hour: the place, then two lines of up to 720 pixels; `caption-type-zh.ttf` holds only the characters used there and on the boarding pass.
+No network at run time. The photographs in `views/` are public domain, CC0 or CC BY, from Wikimedia Commons; [CREDITS.md](CREDITS.md) names each author, source and licence. A file belongs to the hour its name starts with. To use your own, overwrite one in `hub/apps/window-seat/views` with a 512x848 JPEG, keep its name, and build and install your copy. Its caption is in `views/captions.json`, hour by hour: the place, then two lines of up to 720 pixels; `caption-type-zh.ttf` holds only the characters used there and in the date and calendar.
 
-`make_cabin.py` draws the cabin and the blank boarding pass. It is a developer tool that needs NumPy.
+`make_cabin.py` draws the cabin wall and the window's frame. It is a developer tool that needs NumPy.
 
 `clock-type.ttf` is a subset of Quicksand at weight 650 (Latin letters, digits and punctuation), renamed as its license asks, Copyright 2011 The Quicksand Project Authors, under the [SIL Open Font License 1.1](FONT-LICENSE.txt). `caption-type-zh.ttf` is a subset of Noto Sans SC, Copyright 2014-2021 Adobe, whose reserved name "Source" it does not use, under the [same licence](FONT-LICENSE-ZH.txt). The app code is [MIT](LICENSE).
