@@ -103,6 +103,10 @@ class PixerError(RuntimeError):
     """Raised for image conversion or device communication failures."""
 
 
+class ConnectTimeout(PixerError):
+    """Raised when the TCP connection times out before any data is sent."""
+
+
 class FrameBusy(PixerError):
     """Raised when another PixerTool process on this computer holds the frame."""
 
@@ -784,6 +788,8 @@ def unreachable_message(host: str, port: int, timeout: float, exc: OSError) -> s
 def connect_to_pixer(host: str, port: int, timeout: float) -> socket.socket:
     try:
         return socket.create_connection((host, port), timeout=timeout)
+    except (socket.timeout, TimeoutError) as exc:
+        raise ConnectTimeout(unreachable_message(host, port, timeout, exc)) from exc
     except OSError as exc:
         raise PixerError(unreachable_message(host, port, timeout, exc)) from exc
 
