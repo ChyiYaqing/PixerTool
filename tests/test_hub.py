@@ -1171,6 +1171,30 @@ def render(ctx):
             width, height, pixels = _decode_gray_png(files[-1].read_bytes())
             self.assertEqual(_pixer.pack_4bit(bytes(p // 17 for p in pixels), width, height), bytes(target))
 
+    def test_run_every_sends_fresh_frame_after_connect_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = HubPaths(data_home=root / "home", config_home=root / "config")
+            self._create_app(root / "apps", "loop-app", 'def render(ctx): return b"\\xff" * 1314144')
+            build_catalog(root / "apps", root / "site")
+            app = install_app("loop-app", catalog_source=str(root / "site"), paths=paths)
+            sent = io.BytesIO()
+            connection = mock.MagicMock()
+            sock = connection.__enter__.return_value
+            sock.sendall.side_effect = sent.write
+            sock.recv.return_value = b"123456"
+            frames = [b"\xff" * FRAME_BYTES, b"\x11" * FRAME_BYTES]
+            with mock.patch.object(_pixer, "SHOWN_PATH", root / "shown.png"), \
+                    mock.patch.object(_pixer.socket, "create_connection", side_effect=[TimeoutError(), connection]), \
+                    mock.patch.object(hub_mod, "run_app_render", side_effect=frames), \
+                    mock.patch.object(hub_mod.time, "sleep", side_effect=[None, StopIteration()]), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(StopIteration):
+                    run_installed_app("loop-app", paths=paths, host="frame", every=0.01, multi_region=True,
+                                      trust_sha256=app.zip_sha256)
+            self.assertIn("frame:6000", errors.getvalue())
+            self.assertIn(frames[1], sent.getvalue())
+
     def test_run_every_rechecks_integrity_before_each_iteration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
