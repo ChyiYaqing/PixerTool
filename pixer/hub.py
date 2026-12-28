@@ -2504,10 +2504,16 @@ def run_installed_app(
             data_dir=data_dir,
             timeout=timeout,
         )
-        if multi_region:
-            updates = frame.show_regions(packed, clean=clean, flash=flash)
-        else:
-            updates = (frame.show(packed, clean=clean, flash=flash),)
+        try:
+            if multi_region:
+                updates = frame.show_regions(packed, clean=clean, flash=flash)
+            else:
+                updates = (frame.show(packed, clean=clean, flash=flash),)
+        except _pixer.ConnectTimeout as exc:
+            if every is None:
+                raise
+            print(f"pixer-hub: {exc}\n  Retrying on the next refresh.", file=sys.stderr)
+            updates = ()
         for update in updates:
             line = f"{update.kind}:{update.sent}"
             if multi_region and update.region:
