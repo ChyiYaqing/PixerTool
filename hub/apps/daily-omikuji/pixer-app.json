@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "daily-omikuji",
+  "name": "Daily Omikuji",
+  "version": "1.0.0",
+  "summary": "One fortune slip a day: a rank, a short verse, and what to do or leave alone.",
+  "description": "The frame hangs a paper fortune slip. Each local calendar day draws a rank from great blessing to curse, a four-line verse, and two short notes for wish, health, work, or travel. Chinese and English slips are included. The verses are original. Works offline. A subset of IBM Plex Sans SC draws the Chinese slip.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [
+    "pillow"
+  ],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1440,
+  "preview_at": "2026-12-31T01:00:00Z",
+  "config": [
+    {
+      "name": "timezone",
+      "type": "string",
+      "default": "UTC",
+      "help": "IANA time zone such as Asia/Shanghai. Default UTC keeps gallery previews stable."
+    },
+    {
+      "name": "language",
+      "type": "string",
+      "default": "zh",
+      "help": "Slip language: zh or en."
+    },
+    {
+      "name": "seed",
+      "type": "string",
+      "default": "",
+      "help": "Optional seed. Empty uses the local calendar date."
+    },
+    {
+      "name": "invert",
+      "type": "boolean",
+      "default": false,
+      "help": "Night slip: pale ink on dark paper."
+    }
+  ],
+  "tags": [
+    "fortune",
+    "ritual",
+    "offline"
+  ]
+}

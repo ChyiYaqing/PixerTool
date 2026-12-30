@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "moire-print",
+  "name": "Moiré Print",
+  "version": "1.0.0",
+  "summary": "A daily black-and-white moiré print: two ring fields whose interference changes with the date.",
+  "description": "Two families of concentric rings sit slightly apart. Their overlap makes slow waves that read from across a desk. The offset, spacing, and edition number change with the local calendar date. A small caption names the print. Works offline. Pillow draws the rings.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [
+    "pillow"
+  ],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1440,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "timezone",
+      "type": "string",
+      "default": "UTC",
+      "help": "IANA time zone such as Asia/Shanghai. Default UTC keeps gallery previews stable."
+    },
+    {
+      "name": "seed",
+      "type": "string",
+      "default": "",
+      "help": "Optional seed. Empty uses the local calendar date."
+    },
+    {
+      "name": "invert",
+      "type": "boolean",
+      "default": false,
+      "help": "Light rings on dark paper."
+    }
+  ],
+  "tags": [
+    "art",
+    "moire",
+    "offline"
+  ]
+}

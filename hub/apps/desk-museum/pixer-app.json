@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "desk-museum",
+  "name": "Desk Museum",
+  "version": "1.0.0",
+  "summary": "Each day one ordinary desk object is hung as a museum piece, with a vitrine drawing and a wall label.",
+  "description": "A stapler, a tangled cable, a teaspoon, a remote and other desk objects take turns in a paper vitrine. The right-hand placard gives the accession number, medium, a short wall text, and PLEASE DO NOT TOUCH. One object per local calendar day. Works offline. Pillow draws the object and the label.",
+  "author": "Pixer Community",
+  "license": "MIT",
+  "entry": "app.py:render",
+  "min_pixertool": "0.1.0",
+  "requires": [
+    "pillow"
+  ],
+  "network": [],
+  "orientation": "landscape",
+  "refresh_minutes": 1440,
+  "preview_at": "2026-06-15T09:30:00Z",
+  "config": [
+    {
+      "name": "timezone",
+      "type": "string",
+      "default": "UTC",
+      "help": "IANA time zone such as Asia/Shanghai. Default UTC keeps gallery previews stable."
+    },
+    {
+      "name": "seed",
+      "type": "string",
+      "default": "",
+      "help": "Optional seed. Empty uses the local calendar date."
+    },
+    {
+      "name": "invert",
+      "type": "boolean",
+      "default": false,
+      "help": "Dark gallery with light ink."
+    }
+  ],
+  "tags": [
+    "humor",
+    "museum",
+    "offline"
+  ]
+}
