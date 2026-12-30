@@ -2263,6 +2263,11 @@ def _reject_newlines(value: str, *, label: str) -> None:
         raise HubError(f"{label} must not contain newlines")
 
 
+def _check_frame_port(port: int) -> None:
+    if not _is_int(port) or not 1 <= port <= 65535:
+        raise HubError("port must be an integer between 1 and 65535")
+
+
 def _default_cron_schedule(refresh_minutes: Optional[int]) -> str:
     if refresh_minutes is None or refresh_minutes == 60:
         return "0 * * * *"
@@ -2294,6 +2299,7 @@ def format_cron_line(
 ) -> str:
     if firmware not in FIRMWARE:
         raise HubError(f"firmware must be one of {', '.join(FIRMWARE)}")
+    _check_frame_port(port)
     _reject_newlines(host, label="--host")
     if schedule is not None:
         _reject_newlines(schedule, label="--schedule")
@@ -2432,6 +2438,8 @@ def run_installed_app(
         raise HubError("specify --sim-dir DIR or --host IP")
     if sim_dir is not None and host:
         raise HubError("specify either --sim-dir or --host, not both")
+    if host is not None:
+        _check_frame_port(port)
     if firmware not in FIRMWARE:
         raise HubError(f"firmware must be one of {', '.join(FIRMWARE)}")
     if every is not None and (not math.isfinite(every) or every <= 0):
@@ -2494,6 +2502,7 @@ def run_installed_app(
 
     assert host is not None
     frame = Pixer(host, port=port, firmware=firmware)
+    retry_delay = 0.0
     while True:
         _verify_installed_integrity(installed, paths)
         packed = run_app_render(
@@ -2505,25 +2514,39 @@ def run_installed_app(
             timeout=timeout,
         )
         try:
-            if multi_region:
+            if retry_delay:
+                # A failed connection may leave a cache that no longer matches the panel.
+                update = pixer.plan(None, packed, firmware, clean, flash=flash)
+                assert update.waveform is not None
+                updates = (frame.send(packed, waveform=update.waveform),)
+            elif multi_region:
                 updates = frame.show_regions(packed, clean=clean, flash=flash)
             else:
                 updates = (frame.show(packed, clean=clean, flash=flash),)
-        except _pixer.ConnectTimeout as exc:
+        except _pixer.RetryableNetworkError as exc:
             if every is None:
                 raise
-            print(f"pixer-hub: {exc}\n  Retrying on the next refresh.", file=sys.stderr)
-            updates = ()
+            retry_delay = max(every, 1.0, min(2 * retry_delay, 60.0))
+            cause = exc.__cause__ or exc
+            reason = str(cause).partition("\n")[0].rstrip(".") or type(cause).__name__
+            if isinstance(exc, _pixer.ConnectTimeout):
+                reason = "connection timed out"
+            print(f"pixer-hub: {host}:{port}: {reason}. Retrying in {retry_delay:g}s.", file=sys.stderr)
+            time.sleep(retry_delay)
+            continue
+        if every is not None:
+            if retry_delay:
+                print(f"pixer-hub: {host}:{port}: connection restored, full frame acknowledged.", file=sys.stderr)
+            retry_delay = 0.0
+            time.sleep(every)
+            continue
         for update in updates:
             line = f"{update.kind}:{update.sent}"
             if multi_region and update.region:
                 x, y, w, h = update.region
                 line += f" x={x} y={y} w={w} h={h}"
             results.append(line)
-        if every is None:
-            break
-        time.sleep(every)
-    return results
+        return results
 
 
 def _search_entries(entries: Sequence[CatalogEntry], query: str) -> list[CatalogEntry]:
@@ -2606,7 +2629,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_preview.add_argument("id", help="App identifier")
     p_preview.add_argument("-o", "--out", dest="out_path", default=None, help="Save preview PNG to path")
     p_preview.add_argument("--host", default=None, help="Upload preview PNG directly to Pixer frame IP")
-    p_preview.add_argument("--port", type=int, default=6000, help="Pixer frame TCP port")
+    p_preview.add_argument("--port", type=_pixer.tcp_port, default=6000, help="Pixer frame TCP port")
     p_preview.add_argument("--firmware", choices=FIRMWARE, default="partial", help="Frame firmware mode")
 
     p_install = sub.add_parser("install", parents=[catalog_parent], help="Download and verify an app without running it")
@@ -2623,10 +2646,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("id", help="Installed app identifier")
     p_run.add_argument("--sim-dir", default=None, help="Write simulated frame PNGs to directory")
     p_run.add_argument("--host", default=None, help="Pixer frame IP address")
-    p_run.add_argument("--port", type=int, default=6000, help="Pixer frame TCP port")
+    p_run.add_argument("--port", type=_pixer.tcp_port, default=6000, help="Pixer frame TCP port")
     p_run.add_argument("--firmware", choices=FIRMWARE, default="partial", help="Frame firmware mode")
     p_run.add_argument("--set", dest="set_overrides", action="append", default=[], help="Config override KEY=VALUE")
-    p_run.add_argument("--every", type=float, default=None, help="Repeat every N seconds")
+    p_run.add_argument("--every", type=float, default=None,
+                       help="Repeat every N seconds. Retry temporary network failures with exponential backoff.")
     p_run.add_argument("--clean", action="store_true", help="Use stock clean redraw")
     p_run.add_argument("--multi-region", action="store_true", help="Send separate changed rectangles on partial firmware")
     flash_group = p_run.add_mutually_exclusive_group()
@@ -2639,7 +2663,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cron = sub.add_parser("cron", help="Print a ready-to-paste crontab entry for an installed app")
     p_cron.add_argument("id", help="Installed app identifier")
     p_cron.add_argument("--host", required=True, help="Pixer frame IP address")
-    p_cron.add_argument("--port", type=int, default=6000, help="Pixer frame TCP port")
+    p_cron.add_argument("--port", type=_pixer.tcp_port, default=6000, help="Pixer frame TCP port")
     p_cron.add_argument("--firmware", choices=FIRMWARE, default="partial", help="Frame firmware mode")
     p_cron.add_argument("--schedule", default=None, help='Cron schedule expression (e.g. "0 * * * *")')
     p_cron.add_argument("--set", dest="set_overrides", action="append", default=[], help="Config override KEY=VALUE")
