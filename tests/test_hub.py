@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import inspect
 import io
@@ -1171,6 +1172,34 @@ def render(ctx):
             width, height, pixels = _decode_gray_png(files[-1].read_bytes())
             self.assertEqual(_pixer.pack_4bit(bytes(p // 17 for p in pixels), width, height), bytes(target))
 
+    def test_run_and_cron_reject_invalid_frame_ports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = HubPaths(data_home=root / "home", config_home=root / "config")
+            self._create_app(root / "apps", "loop-app", 'def render(ctx): return b"\\xff" * 1314144')
+            build_catalog(root / "apps", root / "site")
+            app = install_app("loop-app", catalog_source=str(root / "site"), paths=paths)
+            for port in (-1, 0, 65536, True):
+                with self.subTest(port=port), self.assertRaisesRegex(HubError, "port"):
+                    format_cron_line(app, host="frame", port=port)
+                with self.subTest(port=port), mock.patch.object(hub_mod, "run_app_render", side_effect=AssertionError), \
+                        self.assertRaisesRegex(HubError, "port"):
+                    run_installed_app("loop-app", paths=paths, host="frame", port=port, every=1,
+                                      trust_sha256=app.zip_sha256)
+
+    def test_frame_commands_validate_tcp_port(self) -> None:
+        parser = hub_mod.build_parser()
+        for command in ("run", "preview", "cron"):
+            args = [command, "loop-app", "--host", "frame", "--port"]
+            for port in (-1, 0, 65536):
+                with self.subTest(command=command, port=port), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as caught:
+                        parser.parse_args([*args, str(port)])
+                    self.assertEqual(caught.exception.code, 2)
+            for port in (1, 65535):
+                with self.subTest(command=command, port=port):
+                    self.assertEqual(parser.parse_args([*args, str(port)]).port, port)
+
     def test_run_every_sends_fresh_frame_after_connect_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1182,18 +1211,99 @@ def render(ctx):
             connection = mock.MagicMock()
             sock = connection.__enter__.return_value
             sock.sendall.side_effect = sent.write
-            sock.recv.return_value = b"123456"
-            frames = [b"\xff" * FRAME_BYTES, b"\x11" * FRAME_BYTES]
+            sock.recv.return_value = b"#end1#"
+            cached = b"\xff" * FRAME_BYTES
+            stale = b"\x11" * FRAME_BYTES
+            fresh = b"\x00" + cached[1:]
+            frames = [cached, stale, fresh, fresh]
             with mock.patch.object(_pixer, "SHOWN_PATH", root / "shown.png"), \
-                    mock.patch.object(_pixer.socket, "create_connection", side_effect=[TimeoutError(), connection]), \
+                    mock.patch.object(_pixer.socket, "create_connection",
+                                      side_effect=[connection, TimeoutError(), connection]) as connect, \
                     mock.patch.object(hub_mod, "run_app_render", side_effect=frames), \
-                    mock.patch.object(hub_mod.time, "sleep", side_effect=[None, StopIteration()]), \
+                    mock.patch.object(hub_mod.time, "sleep", side_effect=[None] * 3 + [KeyboardInterrupt()]) as sleep, \
                     contextlib.redirect_stderr(io.StringIO()) as errors:
-                with self.assertRaises(StopIteration):
+                with self.assertRaises(KeyboardInterrupt):
                     run_installed_app("loop-app", paths=paths, host="frame", every=0.01, multi_region=True,
-                                      trust_sha256=app.zip_sha256)
+                                      flash=False, trust_sha256=app.zip_sha256)
             self.assertIn("frame:6000", errors.getvalue())
-            self.assertIn(frames[1], sent.getvalue())
+            self.assertTrue(sent.getvalue().endswith(fresh + b"#MOVE#3"))
+            self.assertEqual(sleep.call_args_list, [mock.call(n) for n in (0.01, 1, 0.01, 0.01)])
+            self.assertEqual(connect.call_count, 3)
+
+    def test_run_every_backs_off_until_a_successful_upload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = HubPaths(data_home=root / "home", config_home=root / "config")
+            self._create_app(root / "apps", "loop-app", 'def render(ctx): return b"\\xff" * 1314144')
+            build_catalog(root / "apps", root / "site")
+            app = install_app("loop-app", catalog_source=str(root / "site"), paths=paths)
+            env = {"PIXER_HUB_HOME": str(paths.data_home), "PIXER_HUB_CONFIG": str(paths.config_home)}
+            args = ["run", "loop-app", "--host", "frame", "--port", "6001", "--trust-sha256", app.zip_sha256]
+            connection = mock.MagicMock()
+            sock = connection.__enter__.return_value
+            stalled = mock.MagicMock()
+            stalled.__enter__.return_value.sendall.side_effect = [BrokenPipeError("broken pipe"), TimeoutError("send timeout")]
+            sock.recv.side_effect = [ConnectionResetError("reset"), b"#end1#"]
+            attempts = [
+                ConnectionRefusedError("refused"), OSError(errno.ENETUNREACH, "network unreachable"),
+                stalled, stalled, connection, connection, TimeoutError(), PermissionError("denied"),
+            ]
+            with mock.patch.object(_pixer, "SHOWN_PATH", root / "shown.png"), \
+                    mock.patch.object(_pixer.socket, "create_connection", side_effect=attempts), \
+                    mock.patch.object(hub_mod, "run_app_render", return_value=b"\xff" * FRAME_BYTES), \
+                    mock.patch.object(hub_mod.time, "sleep") as sleep:
+                code, _, errors = _run_cli(args + ["--every", "10", "--clean"], env)
+            self.assertEqual(code, 1)
+            self.assertIn("denied", errors)
+            self.assertEqual(sleep.call_args_list, [mock.call(n) for n in (10, 20, 40, 60, 60, 10, 10)])
+            warnings = [line for line in errors.splitlines() if "Retrying" in line]
+            self.assertEqual(len(warnings), 6)
+            self.assertTrue(all("frame:6001" in line for line in warnings))
+            self.assertIn("send timeout", warnings[3])
+            self.assertIn("60", warnings[3])
+            self.assertIn("connection timed out", warnings[-1])
+            self.assertEqual(errors.count("connection restored"), 1)
+            self.assertNotIn("factory-reset", errors)
+            self.assertEqual(sock.sendall.call_args, mock.call(b"#MOVE#d"))
+
+    def test_upload_disconnect_only_recovers_with_every(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = HubPaths(data_home=root / "home", config_home=root / "config")
+            self._create_app(root / "apps", "loop-app", 'def render(ctx): return b"\\xff" * 1314144')
+            build_catalog(root / "apps", root / "site")
+            app = install_app("loop-app", catalog_source=str(root / "site"), paths=paths)
+            blank = b"\xff" * FRAME_BYTES
+            fresh = b"\x11" * FRAME_BYTES
+            for failure in ("close", "send", "partial_ack"):
+                failed = mock.MagicMock()
+                sock = failed.__enter__.return_value
+                disconnected = OSError(errno.ENOTCONN, "not connected")
+                if failure == "send":
+                    sock.sendall.side_effect = disconnected
+                elif failure == "partial_ack":
+                    sock.recv.side_effect = [b"#en", disconnected] * 2
+                else:
+                    sock.recv.side_effect = [b"", b"#en", b""]
+                sent = io.BytesIO()
+                restored = mock.MagicMock()
+                restored.__enter__.return_value.sendall.side_effect = sent.write
+                restored.__enter__.return_value.recv.return_value = b"#end1#"
+                with self.subTest(failure=failure), \
+                        mock.patch.object(_pixer, "SHOWN_PATH", root / f"{failure}.png"), \
+                        mock.patch.object(_pixer.socket, "create_connection", side_effect=[failed, failed, restored]), \
+                        mock.patch.object(hub_mod, "run_app_render", side_effect=[blank, blank, fresh]), \
+                        mock.patch.object(hub_mod.time, "sleep", side_effect=[None, KeyboardInterrupt()]) as sleep, \
+                        contextlib.redirect_stderr(io.StringIO()) as errors:
+                    with self.assertRaises(_pixer.PixerError):
+                        run_installed_app("loop-app", paths=paths, host="frame", trust_sha256=app.zip_sha256)
+                    with self.assertRaises(KeyboardInterrupt):
+                        run_installed_app("loop-app", paths=paths, host="frame", every=90, multi_region=True,
+                                          trust_sha256=app.zip_sha256)
+                    self.assertEqual(sleep.call_args_list, [mock.call(90), mock.call(90)])
+                    self.assertIn("Retrying", errors.getvalue())
+                    self.assertNotIn("factory-reset", errors.getvalue())
+                    self.assertIn(fresh, sent.getvalue())
 
     def test_run_every_rechecks_integrity_before_each_iteration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

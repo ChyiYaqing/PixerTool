@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import getpass
 import ipaddress
@@ -103,8 +104,16 @@ class PixerError(RuntimeError):
     """Raised for image conversion or device communication failures."""
 
 
-class ConnectTimeout(PixerError):
+class RetryableNetworkError(PixerError):
+    """A temporary network failure or missing upload acknowledgement."""
+
+
+class ConnectTimeout(RetryableNetworkError):
     """Raised when the TCP connection times out before any data is sent."""
+
+
+class ConnectionClosedBeforeAck(RetryableNetworkError):
+    """Raised when the frame closes the connection before the full ACK arrives."""
 
 
 class FrameBusy(PixerError):
@@ -785,13 +794,24 @@ def unreachable_message(host: str, port: int, timeout: float, exc: OSError) -> s
     )
 
 
+def _network_error_type(exc: OSError) -> type[PixerError]:
+    if isinstance(exc, socket.gaierror):
+        return RetryableNetworkError if exc.errno == socket.EAI_AGAIN else PixerError
+    if isinstance(exc, (ConnectionError, socket.timeout, TimeoutError)) or exc.errno in (
+        errno.ENETDOWN, errno.ENETUNREACH, errno.ENETRESET, errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ENOTCONN,
+    ):
+        return RetryableNetworkError
+    return PixerError
+
+
 def connect_to_pixer(host: str, port: int, timeout: float) -> socket.socket:
     try:
         return socket.create_connection((host, port), timeout=timeout)
     except (socket.timeout, TimeoutError) as exc:
         raise ConnectTimeout(unreachable_message(host, port, timeout, exc)) from exc
     except OSError as exc:
-        raise PixerError(unreachable_message(host, port, timeout, exc)) from exc
+        error = _network_error_type(exc)
+        raise error(unreachable_message(host, port, timeout, exc)) from exc
 
 
 def probe_device(host: str, port: int, timeout: float = PROBE_TIMEOUT) -> None:
@@ -1031,7 +1051,7 @@ def upload_payload(
             while len(acknowledgement) < ACK_SIZE:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise PixerError(
+                    raise RetryableNetworkError(
                         "image data was sent, but Pixer did not acknowledge "
                         f"completion within {ack_timeout:.0f} seconds.\n"
                         "  The frame may still be refreshing; look at it before "
@@ -1047,7 +1067,7 @@ def upload_payload(
                     message = "Pixer closed the connection before acknowledging"
                     if host != DEFAULT_HOST:
                         message = f"{message}.\n  {STA_CLOSED_HINT}"
-                    raise PixerError(message)
+                    raise ConnectionClosedBeforeAck(message)
                 acknowledgement.extend(chunk)
             return bytes(acknowledgement)
     except PixerError:
@@ -1058,7 +1078,8 @@ def upload_payload(
         advice = f"Keep the frame powered and stay on {network}, then upload again."
         if host != DEFAULT_HOST and isinstance(exc, (BrokenPipeError, ConnectionResetError)):
             advice = f"{advice}\n  {STA_CLOSED_HINT}"
-        raise PixerError(
+        error = _network_error_type(exc)
+        raise error(
             f"the connection to Pixer was lost after sending {sent} of "
             f"{len(payload)} bytes ({percent}%): {exc}\n"
             f"  {advice}"

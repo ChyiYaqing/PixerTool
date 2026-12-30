@@ -581,6 +581,15 @@ class ConnectionDiagnosticsTests(unittest.TestCase):
         )
         self.assertIn("nothing is listening on port 6000", message)
 
+    def test_only_temporary_name_resolution_failures_are_retryable(self):
+        for code, retryable in ((socket.EAI_AGAIN, True), (socket.EAI_NONAME, False)):
+            with self.subTest(code=code), unittest.mock.patch.object(
+                socket, "create_connection", side_effect=socket.gaierror(code, "lookup failed")
+            ):
+                with self.assertRaises(pixer_upload.PixerError) as caught:
+                    pixer_upload.connect_to_pixer("frame", 6000, 1.0)
+                self.assertEqual(isinstance(caught.exception, pixer_upload.RetryableNetworkError), retryable)
+
     def test_probe_reports_a_closed_port(self):
         with socket.socket() as spare:
             spare.bind(("127.0.0.1", 0))
@@ -1344,7 +1353,9 @@ class TransferFailureTests(unittest.TestCase):
         sock = ScriptedSocket({b"#MOVE#d": [b"#end"]})
         with unittest.mock.patch.object(pixer_upload, "connect_to_pixer") as connect:
             connect.return_value.__enter__.return_value = sock
-            with self.assertRaisesRegex(pixer_upload.PixerError, "image data was sent, but Pixer did not acknowledge"):
+            with self.assertRaisesRegex(
+                pixer_upload.RetryableNetworkError, "image data was sent, but Pixer did not acknowledge"
+            ):
                 pixer_upload.upload_payload(b"image", ack_timeout=0.02, progress_stream=io.StringIO())
 
     def test_dropped_connection_reports_progress(self):
