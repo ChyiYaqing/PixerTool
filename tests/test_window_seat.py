@@ -35,16 +35,16 @@ class WindowSeatTests(unittest.TestCase):
 
     def test_every_view_has_a_caption_that_fits(self):
         captions = json.loads((APP / "views" / "captions.json").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(path.name[:2] for path in (APP / "views").glob("*.jpg")), [f"{hour:02d}" for hour in range(24)])
-        self.assertEqual(len(list((APP / "views").glob("[0-2][0-9]-*.jpg"))), 24)
-        self.assertEqual(len(captions), 24)
+        self.assertEqual(sorted(path.name[:2] for path in (APP / "views").glob("*.jpg")), [f"{index:02d}" for index in range(48)])
+        self.assertEqual(len(list((APP / "views").glob("[0-9][0-9]-*.jpg"))), 48)
+        self.assertEqual(len(captions), 48)
         for path in (APP / "views").glob("*.jpg"):
             with Image.open(path) as photo:
                 self.assertEqual(photo.size, (512, 848), path.name)
         for language, name in (("en", "clock-type.ttf"), ("zh", "caption-type-zh.ttf")):
             blank = bytes(ImageFont.truetype(str(APP / name), 48).getmask("\uffff"))  # what a missing character looks like
-            for hour, caption in enumerate(captions):
-                with self.subTest(language=language, hour=hour):
+            for index, caption in enumerate(captions):
+                with self.subTest(language=language, index=index):
                     place, about = caption[language]
                     self.assertLessEqual(ImageFont.truetype(str(APP / name), 48).getlength(place), 720)
                     self.assertEqual(wrap(about, ImageFont.truetype(str(APP / name), 34), 720), about.split("\n"))
@@ -73,14 +73,15 @@ class WindowSeatTests(unittest.TestCase):
         with self.assertRaisesRegex(RenderError, "language"):
             render("2026-12-23T10:08:00", language="xx")
 
-    def test_every_new_hour_redraws_the_whole_panel(self):
+    def test_every_view_change_redraws_the_whole_panel(self):
         midnight = datetime.fromisoformat("2027-01-01T00:00:00+00:00")  # the first hour also changes the year
-        hours = [midnight + timedelta(hours=hour) for hour in range(24)]
+        marks = [midnight + timedelta(hours=hour) for hour in range(24)]
+        marks += [midnight + timedelta(hours=hour, minutes=30) for hour in range(24)]
         with ThreadPoolExecutor(4) as pool:  # each render is a process of its own
-            before = list(pool.map(lambda hour: render(hour - timedelta(seconds=1)), hours))
-            after = list(pool.map(render, hours))
-        for hour, old, new in zip(hours, before, after):
-            with self.subTest(hour=hour.hour):
+            before = list(pool.map(lambda mark: render(mark - timedelta(seconds=1)), marks))
+            after = list(pool.map(render, marks))
+        for mark, old, new in zip(marks, before, after):
+            with self.subTest(hour=mark.hour, minute=mark.minute):
                 update = plan(old, new, "partial")
                 self.assertEqual((update.kind, update.waveform), ("full", REPLACE))
 
@@ -100,6 +101,19 @@ class WindowSeatTests(unittest.TestCase):
         box = changed_box(frames[0], frames[1])
         self.assertGreater(box.x, RIGHT_OF_WINDOW)
         self.assertLess(box.width, 64)
+
+    def test_forty_eight_half_hours_cycle_the_catalog(self):
+        spec = importlib.util.spec_from_file_location("window_seat_app", APP / "app.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+        start = datetime.fromisoformat("2026-12-23T00:00:00")
+        indexes = [app.view_index(APP, start + timedelta(minutes=30 * slot)) for slot in range(48)]
+        self.assertEqual(sorted(indexes), list(range(48)))
+        self.assertNotEqual(app.view_index(APP, start.replace(hour=10, minute=8)), app.view_index(APP, start.replace(hour=10, minute=38)))
+        self.assertEqual(app.view_index(APP, start.replace(hour=10, minute=8)), app.view_index(APP, start.replace(hour=10, minute=29)))
+        self.assertEqual(app.view_index(APP, start.replace(hour=10, minute=8)), app.view_index(APP, start.replace(hour=10, minute=8) + timedelta(days=1)))
+        box = changed_box(render("2026-12-23T10:08:00"), render("2026-12-24T10:08:00"))
+        self.assertGreater(box.x, RIGHT_OF_WINDOW)
 
     def test_time_zone_and_steady_colon(self):
         steady = {"preview": False, "blink": "false"}
