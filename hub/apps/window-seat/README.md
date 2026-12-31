@@ -1,6 +1,6 @@
 # Window Seat
 
-A clock beside an aircraft window. Each hour the window shows another photograph taken from an aircraft: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, 24 in all, with a caption below that says where it is. Beside it are the date, the time in large figures, and a calendar of the month with today marked; weeks start on Monday. The colon blinks once a second.
+A clock beside an aircraft window. Each half hour the window shows another photograph taken from an aircraft: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, 48 in all, with a caption below that says where it is. Beside it are the date, the time in large figures, and a calendar of the month with today marked; weeks start on Monday. The colon blinks once a second.
 
 ## Run
 
@@ -12,7 +12,7 @@ pixer-hub run window-seat --host 192.168.1.42 --every 0.01
 This needs the patched ("partial") firmware. Each run draws the next second and waits for it to start, so the colon keeps the beat of the clock; `--every 0.01` only leaves a short pause between runs. Stop it with Ctrl-C.
 
 - Each second only a small rectangle around the colon is sent, without a flash; each minute, one around the time.
-- On the hour the whole panel is redrawn with one flash, so no ghost of the old view stays. The SDK also does this 30 minutes after the last flash.
+- When the view changes, on the hour and at half past, the whole panel is redrawn with one flash, so no ghost of the old view stays. The SDK also does this 30 minutes after the last flash.
 - The colon pauses a few seconds while a whole picture is sent, and for a second when a Wi-Fi upload is slow.
 - Keep the frame on USB power.
 
@@ -40,7 +40,7 @@ The preview is drawn at `preview_at` in UTC, with the colon on.
 
 ## Photographs and type
 
-No network at run time. The photographs in `views/` are public domain, CC0 or CC BY, from Wikimedia Commons; [CREDITS.md](CREDITS.md) names each author, source and licence. A file belongs to the hour its name starts with. To use your own, overwrite one in `hub/apps/window-seat/views` with a 512x848 JPEG, keep its name, and build and install your copy. Its caption is in `views/captions.json`, hour by hour: the place, then two lines of up to 720 pixels; `caption-type-zh.ttf` holds only the characters used there and in the date and calendar.
+No network at run time. The photographs in `views/` are public domain, CC0 or CC BY, from Wikimedia Commons; [CREDITS.md](CREDITS.md) names each author, source and licence. The catalog has 48 photographs, and the view changes each half hour. The same local clock time on the next day shows the same photograph. To use your own, overwrite one in `hub/apps/window-seat/views` with a 512x848 JPEG, keep its name, and build and install your copy. Its caption is in `views/captions.json`, in catalog order: the place, then two lines of up to 720 pixels; `caption-type-zh.ttf` holds only the characters used there and in the date and calendar.
 
 `make_cabin.py` draws the cabin wall and the window's frame. It is a developer tool that needs NumPy.
 

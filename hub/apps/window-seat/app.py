@@ -1,6 +1,6 @@
-"""A clock and a calendar beside an aircraft window. The view changes each hour and the colon blinks each second.
+"""A clock and a calendar beside an aircraft window. The view changes each half hour and the colon blinks each second.
 
-views/ holds one photograph for each hour, credited in CREDITS.md. The cabin is drawn ahead of time by make_cabin.py.
+views/ holds 48 photographs, credited in CREDITS.md. The cabin is drawn ahead of time by make_cabin.py.
 """
 
 from __future__ import annotations
@@ -31,9 +31,16 @@ BAYER = (
 )
 
 
-def view(assets: Path, hour: int) -> Image.Image:
-    """The photograph for that hour, the size of the glass."""
-    (path,) = (assets / "views").glob(f"{hour:02d}-*.jpg")
+def view_index(assets: Path, local: datetime) -> int:
+    """The photograph for this local date and half hour. 48 views cycle over one day."""
+    paths = sorted((assets / "views").glob("[0-9][0-9]-*.jpg"))
+    half_hour = local.hour * 2 + local.minute // 30
+    return (local.toordinal() * 48 + half_hour) % len(paths)
+
+
+def view(assets: Path, index: int) -> Image.Image:
+    """The photograph for that catalog index, the size of the glass."""
+    (path,) = (assets / "views").glob(f"{index:02d}-*.jpg")
     with Image.open(path) as photo:
         return photo.convert("L")
 
@@ -53,9 +60,9 @@ def dither(image: Image.Image) -> Image.Image:
     return ImageChops.add(image, pattern).point([value // 17 * 17 for value in range(256)])
 
 
-def write_caption(image: Image.Image, assets: Path, hour: int, language: str) -> None:
+def write_caption(image: Image.Image, assets: Path, index: int, language: str) -> None:
     """Where the photograph was taken: the place, its country or region, and a line about it."""
-    place, about = json.loads((assets / "views" / "captions.json").read_text(encoding="utf-8"))[hour][language]
+    place, about = json.loads((assets / "views" / "captions.json").read_text(encoding="utf-8"))[index][language]
     font_path = str(assets / ("caption-type-zh.ttf" if language == "zh" else "clock-type.ttf"))
     draw = ImageDraw.Draw(image)
     middle, y = CAPTION
@@ -141,12 +148,13 @@ def render(ctx) -> Image.Image:
         beat = int(time.time()) + 1
         now = datetime.fromtimestamp(beat, timezone.utc)
     local = local_time(now, ctx.config["timezone"], ctx.preview)
+    index = view_index(ctx.assets_dir, local)
     image = Image.new("L", (ctx.width, ctx.height))
-    image.paste(view(ctx.assets_dir, local.hour), GLASS[:2])
+    image.paste(view(ctx.assets_dir, index), GLASS[:2])
     with Image.open(ctx.assets_dir / "cabin.png") as cabin:
         gray, cover = cabin.convert("LA").split()
     image.paste(gray, (0, 0), cover)
-    write_caption(image, ctx.assets_dir, local.hour, language)
+    write_caption(image, ctx.assets_dir, index, language)
     colon = next_colon(ctx.data_dir / "colon") if blink else True
     write_clock(image, ctx.assets_dir, local, language, colon)
     image = dither(image)
