@@ -13,6 +13,7 @@ This needs the patched ("partial") firmware. Each run draws the next second and 
 
 - Each second only a small rectangle around the colon is sent, without a flash; each minute, one around the time.
 - When the view changes, on the hour and at half past, the whole panel is redrawn with one flash, so no ghost of the old view stays. The SDK also does this 30 minutes after the last flash.
+- The colon stays on while a long song on the `music` line moves, so that one rectangle does not take in the time between them.
 - The colon pauses a few seconds while a whole picture is sent, and for a second when a Wi-Fi upload is slow.
 - Keep the frame on USB power.
 
@@ -29,7 +30,7 @@ pixer-hub cron window-seat --host 192.168.1.42 --set blink=false
 | `timezone` | string | empty | IANA time zone such as `Asia/Shanghai`. Empty uses the time zone of the computer that runs the app. A computer without time zone data needs `pip install tzdata` for a name. |
 | `language` | string | `en` | Language of the date, the calendar and the caption below the window, `en` or `zh`. |
 | `blink` | boolean | `true` | Blink the colon each second. `false` keeps it on. |
-| `music` | boolean | `false` | Show the song and artist this computer is playing, from any player, in one line below the time. The line is empty while nothing plays, and shows the reason when the song cannot be read. Needs macOS, and `pixer-hub` must run on the Mac that plays. |
+| `music` | boolean | `false` | Show the song and artist this computer is playing, from any player, in one line below the time. The line is empty while nothing plays, and shows the reason when the song cannot be read. A song too long for the line rests ten seconds at its start, then moves on a step each second, while `blink` is on; otherwise it is cut. Needs macOS, and `pixer-hub` must run on the Mac that plays. |
 
 ## Preview
 

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from PIL import Image, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from pixer import FAST, REPLACE, PixerError, changed_box, encode_image, plan
 from pixer.draw import wrap
@@ -152,6 +152,96 @@ class WindowSeatTests(unittest.TestCase):
         )
         box = changed_box(silent, frame(SimpleNamespace(title="Long song " * 20, artist="", playing=True)))
         self.assertLessEqual(box.x + box.width, 1804)
+
+    def test_a_long_song_moves_without_redrawing_the_time(self):
+        spec = importlib.util.spec_from_file_location("window_seat_app", APP / "app.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+        song = SimpleNamespace(title="A song with a long name - Special clip, live in Tokyo", artist="", playing=True)
+        start = 1_800_000_000  # a whole minute
+        frames = []
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(app, "time") as clock:
+            for second in range(1, 60):
+                clock.time.return_value = start + second - 0.75
+                now_playing = mock.Mock(return_value=song if second < 56 else None)  # it stops
+                frames.append(encode_image(app.render(SimpleNamespace(
+                    config={"timezone": "", "language": "en", "blink": True, "music": True}, now=None, preview=False,
+                    width=1872, height=1404, assets_dir=APP, data_dir=Path(data), now_playing=now_playing,
+                )))[0])
+        moves = blinks = holds = 0
+        for old, new in zip(frames, frames[1:]):
+            region = plan(old, new, "partial").region
+            if region is None:  # the colon stays on in the second before the song moves
+                holds += 1
+            elif region.y > 580:  # the song, below the time
+                moves += 1
+                self.assertLessEqual(region.x + region.width, 1824)
+            else:  # the colon, between the digits
+                blinks += 1
+                self.assertGreater(region.x, 1264)
+                self.assertLess(region.x + region.width, 1411)
+        self.assertGreater(moves, 25)
+        self.assertGreater(blinks, 10)
+        self.assertLessEqual(holds, 3)  # one a lap
+
+    def test_a_new_song_starts_at_its_beginning_and_a_lost_second_is_no_jump(self):
+        spec = importlib.util.spec_from_file_location("window_seat_app", APP / "app.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+        with tempfile.TemporaryDirectory() as data:
+            state = Path(data) / "beat.json"
+            first = [app.next_beat(state, "A song with a long name - Special clip, live in Tokyo") for _ in range(20)]
+            self.assertGreater(first[-1][1], 0)
+            for (_, old), (colon, new) in zip(first, first[1:]):
+                self.assertIn(new - old, (0, app.SONG_STEP))
+                self.assertTrue(colon or new == old)
+            self.assertEqual(app.next_beat(state, "Another song with a long name - Special clip, live in Osaka")[1], 0)
+            for damaged in ("[tru", "null", '[true, "Song", null]'):
+                state.write_text(damaged, encoding="utf-8")
+                self.assertEqual(app.next_beat(state, "Song"), (True, 0))
+
+    def test_a_long_song_rests_ten_seconds_and_moves_in_equal_steps(self):
+        spec = importlib.util.spec_from_file_location("window_seat_app", APP / "app.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+        for title in ("A song with a long name - Special clip, live in Tokyo", "Live in New York City - A whole new world"):
+            lap = app.typeset(title)[2]
+            for colon in (True, False):  # as the song before left it
+                with self.subTest(title=title, colon=colon), tempfile.TemporaryDirectory() as data:
+                    state = Path(data) / "beat.json"
+                    state.write_text(json.dumps([colon, "Song", 3]), encoding="utf-8")
+                    beats = [app.next_beat(state, title) for _ in range(60)]
+                    offsets = [offset for _, offset in beats]
+                    one_lap = [0] * 10 + list(range(app.SONG_STEP, lap, app.SONG_STEP))
+                    self.assertEqual(offsets, (one_lap * 4)[:60])
+                    self.assertEqual(lap % app.SONG_STEP, 0)
+                    for (was, old), (on, new) in zip(beats, beats[1:]):
+                        self.assertTrue(was and on or new == old)  # the colon is on and stays on
+
+    def test_the_edges_of_a_song_that_fits_are_whole(self):
+        spec = importlib.util.spec_from_file_location("window_seat_app", APP / "app.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+        for title in ("jazz", "\u0648\u0639\u062f"):
+            song, face, lap = app.typeset(title)
+            self.assertEqual(lap, 0)
+            whole = Image.new("L", (1872, 1404), 255)
+            app.write_song(whole, "", None)  # the note
+            ImageDraw.Draw(whole).text((app.SONG_LEFT, app.SONG_BASELINE), song, font=face, fill=app.GRAY, anchor="ls")
+            for offset in (0, None):
+                with self.subTest(title=title, offset=offset):
+                    image = Image.new("L", (1872, 1404), 255)
+                    app.write_song(image, title, offset)
+                    self.assertIsNone(ImageChops.difference(whole, image).getbbox())
+
+    def test_a_short_song_stays(self):
+        spec = importlib.util.spec_from_file_location("window_seat_app", APP / "app.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+        self.assertEqual({app.song_offset("Song", turn) for turn in range(60)}, {0})
+        self.assertEqual({app.typeset(f"Sun{space}Moon")[0] for space in (" ", "\n", "\t", "\u2028")}, {"Sun Moon"})
+        long_song = [app.song_offset("A song with a long name - Special clip, live in Tokyo", turn) for turn in range(60)]
+        self.assertEqual({new - old for old, new in zip(long_song, long_song[1:]) if new > old}, {app.SONG_STEP})
 
     def test_time_zone_and_steady_colon(self):
         steady = {"preview": False, "blink": "false"}
