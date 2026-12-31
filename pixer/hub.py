@@ -41,7 +41,7 @@ if __name__ == "__main__":
 
 import pixer
 import pixer_upload as _pixer
-from pixer import FIRMWARE, FRAME_BYTES, Pixer, PixerError, changed_box
+from pixer import FIRMWARE, FRAME_BYTES, Pixer, PixerError, changed_box, nowplaying
 from pixer.hal import PANEL_HEIGHT, PANEL_WIDTH, SimRenderer
 from pixer.render import RenderResult, has_pillow
 
@@ -101,7 +101,7 @@ __all__ = [
 
 MANIFEST_FILENAME = "pixer-app.json"
 DEFAULT_CATALOG_URL = "https://chyiyaqing.github.io/PixerTool/index.json"
-PIXERTOOL_VERSION = "0.1.0"
+PIXERTOOL_VERSION = "0.2.0"
 BUILD_STAGES = ("all", "pack", "render", "assemble")
 _ALLOWED_ZIP_COMPRESSIONS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 _LEADING_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
@@ -691,6 +691,10 @@ class AppContext:
     def __post_init__(self) -> None:
         object.__setattr__(self, "config", types.MappingProxyType(dict(self.config)))
 
+    def now_playing(self) -> Optional[nowplaying.NowPlaying]:
+        """What this computer is playing or has paused, or None. A fixed sample in the preview."""
+        return nowplaying.SAMPLE if self.preview else nowplaying.read()
+
 
 @dataclass(frozen=True)
 class CatalogEntry:
@@ -1264,6 +1268,8 @@ def scan_python_advisories(app_dir: Path) -> tuple[str, ...]:
                     top = alias.name.split(".")[0]
                     if top in _ADVISORY_IMPORTS:
                         advisories.add(f"uses {top}")
+                    if alias.name == "pixer.nowplaying":
+                        advisories.add("reads now playing")
                     if alias.name == "os":
                         os_aliases.add(alias.asname or "os")
             elif isinstance(node, ast.ImportFrom):
@@ -1271,12 +1277,18 @@ def scan_python_advisories(app_dir: Path) -> tuple[str, ...]:
                     top = node.module.split(".")[0]
                     if top in _ADVISORY_IMPORTS:
                         advisories.add(f"uses {top}")
+                    if node.module == "pixer.nowplaying" or (
+                        node.module == "pixer" and any(alias.name == "nowplaying" for alias in node.names)
+                    ):
+                        advisories.add("reads now playing")
                     if node.module == "os":
                         for alias in node.names:
                             if alias.name in ("system", "popen"):
                                 direct_os_calls[alias.asname or alias.name] = alias.name
 
         for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in ("now_playing", "nowplaying"):  # also uncalled
+                advisories.add("reads now playing")
             if not isinstance(node, ast.Call):
                 continue
             func = node.func

@@ -29,6 +29,7 @@ pixer-hub cron window-seat --host 192.168.1.42 --set blink=false
 | `timezone` | string | empty | IANA time zone such as `Asia/Shanghai`. Empty uses the time zone of the computer that runs the app. A computer without time zone data needs `pip install tzdata` for a name. |
 | `language` | string | `en` | Language of the date, the calendar and the caption below the window, `en` or `zh`. |
 | `blink` | boolean | `true` | Blink the colon each second. `false` keeps it on. |
+| `music` | boolean | `false` | Show the song and artist this computer is playing, from any player, in one line below the time. The line is empty while nothing plays, and shows the reason when the song cannot be read. Needs macOS, and `pixer-hub` must run on the Mac that plays. |
 
 ## Preview
 

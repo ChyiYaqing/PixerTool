@@ -330,6 +330,7 @@ class TestAstAdvisories(unittest.TestCase):
                         "    eval('1+1')",
                         "    _os.system('echo hi')",
                         "    ctx.install_firmware(b'')",
+                        "    read = ctx.now_playing",
                     ]
                 )
                 + "\n",
@@ -341,6 +342,19 @@ class TestAstAdvisories(unittest.TestCase):
             self.assertIn("calls eval", advisories)
             self.assertIn("calls os.system", advisories)
             self.assertIn("calls install_firmware", advisories)
+            self.assertIn("reads now playing", advisories)
+
+    def test_every_way_to_read_now_playing_is_an_advisory(self) -> None:
+        for source in (
+            "def render(ctx): return ctx.now_playing()",
+            "import pixer.nowplaying as player",
+            "from pixer import nowplaying as player",
+            "from pixer.nowplaying import read",
+            "import pixer; pixer.nowplaying.read()",
+        ):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "app.py").write_text(source + "\n", encoding="utf-8")
+                self.assertEqual(scan_python_advisories(Path(tmp)), ("reads now playing",))
 
     def test_syntax_error_is_hard_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
