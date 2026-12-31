@@ -23,6 +23,7 @@ Pixer Hub hosts community e-paper apps in-repo under `hub/apps/<id>/`. Every app
    - `ctx.preview`: `True` during CI and gallery preview generation (must stay offline and deterministic)
    - `ctx.assets_dir`: `Path` to the app's installed bundle directory (not OS-enforced sandbox read-only; `pixer-hub` sets installed files read-only and re-verifies every file's SHA-256 hash before each run)
    - `ctx.data_dir`: writable per-app `Path` for state or cache during live runs
+   - `ctx.now_playing()`: what the computer running `pixer-hub` is playing, as `title`, `artist`, `album`, `playing` (`False` while paused) and `source` (the player's bundle identifier), or `None` when no player is active. Needs macOS and raises `PixerError` elsewhere; the preview gets a fixed sample. Set `min_pixertool` to `0.2.0` to use it. `pixer-hub info` and the trust prompt list it as the advisory `reads now playing`
 
 3. **Validate, inspect the preview, and open a PR**
 

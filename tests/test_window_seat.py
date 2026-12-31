@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import importlib.util
 import json
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -12,7 +13,7 @@ from unittest import mock
 
 from PIL import Image, ImageFont
 
-from pixer import FAST, REPLACE, changed_box, encode_image, plan
+from pixer import FAST, REPLACE, PixerError, changed_box, encode_image, plan
 from pixer.draw import wrap
 from pixer.hub import RenderError, load_manifest, run_app_render
 
@@ -92,7 +93,7 @@ class WindowSeatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as data, mock.patch.object(app, "time") as clock:
             clock.time.return_value = 1_800_000_000.25
             context = SimpleNamespace(
-                config={"timezone": "", "language": "en", "blink": True}, now=None, preview=False,
+                config={"timezone": "", "language": "en", "blink": True, "music": False}, now=None, preview=False,
                 width=1872, height=1404, assets_dir=APP, data_dir=Path(data),
             )
             frames = [encode_image(app.render(context))[0] for _ in range(3)]
@@ -114,6 +115,43 @@ class WindowSeatTests(unittest.TestCase):
         self.assertEqual(app.view_index(APP, start.replace(hour=10, minute=8)), app.view_index(APP, start.replace(hour=10, minute=8) + timedelta(days=1)))
         box = changed_box(render("2026-12-23T10:08:00"), render("2026-12-24T10:08:00"))
         self.assertGreater(box.x, RIGHT_OF_WINDOW)
+
+    def test_a_song_changes_only_its_line(self):
+        silent, song = render("2026-12-23T10:08:00"), render("2026-12-23T10:08:00", music="true")
+        update = plan(silent, song, "partial")
+        self.assertEqual((update.kind, update.waveform), ("region", FAST))
+        box = changed_box(silent, song)
+        self.assertGreater(box.x, RIGHT_OF_WINDOW)
+        self.assertGreater(box.y, 580)  # below the time
+        self.assertLess(box.y + box.height, 730)  # above the weekdays
+
+    @unittest.skipUnless(sys.platform == "darwin", "the song font comes with macOS")
+    def test_the_song_font_has_the_scripts_of_songs(self):
+        face = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 46)
+        for char in "우기晴天倫駆けるéМไท":
+            self.assertNotEqual(bytes(face.getmask(char)), bytes(face.getmask("\uffff")), char)
+
+    def test_a_long_song_is_cut_and_a_paused_one_hidden(self):
+        spec = importlib.util.spec_from_file_location("window_seat_app", APP / "app.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+
+        def frame(song):
+            return encode_image(app.render(SimpleNamespace(
+                config={"timezone": "", "language": "en", "blink": False, "music": True}, preview=True,
+                now=datetime.fromisoformat("2026-12-23T10:08:00+00:00"), now_playing=mock.Mock(side_effect=[song]),
+                width=1872, height=1404, assets_dir=APP, data_dir=APP,
+            )))[0]
+
+        silent = frame(None)
+        self.assertEqual(silent, frame(SimpleNamespace(title="Song", artist="Artist", playing=False)))
+        self.assertNotEqual(silent, frame(PixerError("cannot read what is playing")))  # said, and the clock goes on
+        self.assertEqual(  # no box for a character the font lacks
+            frame(SimpleNamespace(title="Song\U0010fffd", artist="Artist", playing=True)),
+            frame(SimpleNamespace(title="Song", artist="Artist", playing=True)),
+        )
+        box = changed_box(silent, frame(SimpleNamespace(title="Long song " * 20, artist="", playing=True)))
+        self.assertLessEqual(box.x + box.width, 1804)
 
     def test_time_zone_and_steady_colon(self):
         steady = {"preview": False, "blink": "false"}

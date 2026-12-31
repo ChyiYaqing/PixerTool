@@ -2,13 +2,13 @@
   "schema_version": 1,
   "id": "window-seat",
   "name": "Window Seat",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "summary": "A clock and calendar beside an aircraft window: a photo from the air each half hour, a colon that blinks each second.",
-  "description": "On the left, an aircraft window with one of 48 photographs taken from aircraft, a new one each half hour: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, with a caption that says where it is. On the right, the date, the time in large figures and a calendar of the month. With pixer-hub run --every 0.01 and partial firmware the colon blinks once a second in a small flash-free rectangle. Set blink to false when it runs from cron. Works offline. The code is MIT; the photographs are public domain, CC0 or CC BY, credited in CREDITS.md; the fonts are under the SIL Open Font License.",
+  "description": "On the left, an aircraft window with one of 48 photographs taken from aircraft, a new one each half hour: Fuji, Everest, Mont Blanc, the Maldives, Greenland, Venice, London and more, with a caption that says where it is. On the right, the date, the time in large figures and a calendar of the month. With pixer-hub run --every 0.01 and partial firmware the colon blinks once a second in a small flash-free rectangle. Set blink to false when it runs from cron. With music set to true, a line below the time names the song this Mac is playing. Works offline. The code is MIT; the photographs are public domain, CC0 or CC BY, credited in CREDITS.md; the fonts are under the SIL Open Font License.",
   "author": "Pixer Community",
   "license": "MIT",
   "entry": "app.py:render",
-  "min_pixertool": "0.1.0",
+  "min_pixertool": "0.2.0",
   "requires": [
     "pillow"
   ],
@@ -34,6 +34,12 @@
       "type": "boolean",
       "default": true,
       "help": "Blink the colon each second. Use false with cron or stock firmware; the colon then stays on."
+    },
+    {
+      "name": "music",
+      "type": "boolean",
+      "default": false,
+      "help": "Show the song this computer is playing below the time. Needs macOS."
     }
   ],
   "tags": [

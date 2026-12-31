@@ -8,6 +8,8 @@ from __future__ import annotations
 import calendar
 import json
 import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
@@ -15,11 +17,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from pixer import PixerError
+from pixer.draw import clip, font
+
 # x, y, width, height. The rectangle around a new view and the new time covers over half the panel, so the SDK
 # redraws the panel with its flash and no ghost of the old view stays.
 GLASS = (144, 198, 512, 848)
 COLUMN = (880, 1800)  # the left and right edge of the clock and the calendar
 TIME_BASELINE, COLON_YS = 570, (391, 501)
+SONG_BASELINE = 672  # between the time and the calendar
+SONG_FONT = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"  # on macOS; has Korean, which pixer.draw.FONTS lack there
 CAPTION = (400, 1236)  # below the window: the middle, and the baseline of the place
 GRAY, LIGHT = 85, 119  # two of the panel's 16 grays
 WEEKDAYS = {"en": "MTWTFSS", "zh": "一二三四五六日"}
@@ -114,6 +121,20 @@ def write_clock(image: Image.Image, assets: Path, local: datetime, language: str
                 draw.text((x, y), str(day), font=number, fill=fill, anchor="ms")
 
 
+def write_song(image: Image.Image, song: str) -> None:
+    """A note and the song on one line, in the computer's own font: the app's fonts have few characters. Leaves out what that font lacks."""
+    draw = ImageDraw.Draw(image)
+    x, y = COLUMN[0] + 8, SONG_BASELINE
+    for head_x, head_y in ((x, y - 16), (x + 24, y - 22)):
+        draw.ellipse((head_x, head_y, head_x + 18, head_y + 15), fill=GRAY)
+        draw.line((head_x + 16, head_y + 7, head_x + 16, head_y - 22), fill=GRAY, width=4)
+    draw.line((x + 15, y - 37, x + 41, y - 43), fill=GRAY, width=7)
+    face = font(46, SONG_FONT)
+    missing = bytes(face.getmask("\uffff"))
+    song = "".join(char for char in unicodedata.normalize("NFC", song) if bytes(face.getmask(char)) != missing)
+    draw.text((x + 56, y), clip(song, face, COLUMN[1] - x - 56), font=face, fill=GRAY, anchor="ls")
+
+
 def disc(image: Image.Image, x: int, y: int, radius: int) -> None:
     dot = Image.new("L", (radius * 8, radius * 8))  # drawn larger and shrunk, for a smooth edge
     ImageDraw.Draw(dot).ellipse((0, 0, radius * 8 - 1, radius * 8 - 1), fill=255)
@@ -149,6 +170,8 @@ def render(ctx) -> Image.Image:
         now = datetime.fromtimestamp(beat, timezone.utc)
     local = local_time(now, ctx.config["timezone"], ctx.preview)
     index = view_index(ctx.assets_dir, local)
+    # Read the song while the rest is drawn, or the colon misses its second.
+    reading = ThreadPoolExecutor(1).submit(ctx.now_playing) if ctx.config["music"] else None
     image = Image.new("L", (ctx.width, ctx.height))
     image.paste(view(ctx.assets_dir, index), GLASS[:2])
     with Image.open(ctx.assets_dir / "cabin.png") as cabin:
@@ -157,6 +180,14 @@ def render(ctx) -> Image.Image:
     write_caption(image, ctx.assets_dir, index, language)
     colon = next_colon(ctx.data_dir / "colon") if blink else True
     write_clock(image, ctx.assets_dir, local, language, colon)
+    if reading:
+        try:
+            song = reading.result()
+            line = " · ".join(filter(None, (song.title, song.artist))) if song and song.playing else ""
+        except PixerError as exc:  # show why, and keep the clock going
+            line = str(exc)
+        if line:
+            write_song(image, line)
     image = dither(image)
     if blink:
         time.sleep(max(0.0, beat - time.time()))
