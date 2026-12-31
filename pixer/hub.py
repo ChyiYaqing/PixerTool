@@ -2938,6 +2938,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except (HubError, PixerError, OSError, ValueError) as exc:
         sys.stderr.write(f"pixer-hub: {exc}\n")
         return 1
+    except KeyboardInterrupt:  # how a run with --every is stopped
+        sys.stderr.write("\npixer-hub: stopped\n")
+        return 130
 
 
 if __name__ == "__main__":
