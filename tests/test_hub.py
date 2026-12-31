@@ -1280,6 +1280,12 @@ def render(ctx):
             self.assertNotIn("factory-reset", errors)
             self.assertEqual(sock.sendall.call_args, mock.call(b"#MOVE#d"))
 
+    def test_ctrl_c_stops_without_a_traceback(self) -> None:
+        with mock.patch.object(hub_mod, "run_installed_app", side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(["run", "loop-app", "--host", "frame", "--every", "1"]), 130)
+        self.assertEqual(errors.getvalue(), "\npixer-hub: stopped\n")
+
     def test_upload_disconnect_only_recovers_with_every(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
