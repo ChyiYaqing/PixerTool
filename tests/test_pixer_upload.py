@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -117,6 +118,47 @@ class PixerEncodingTests(unittest.TestCase):
             with self.subTest(size=(width, height)):
                 levels = bytes(random.randrange(16) for _ in range(width * height))
                 self.assertEqual(pixer_upload.pack_4bit(levels, width, height), app_packing(levels, width, height))
+
+    def test_dither_matches_the_app_pixel_by_pixel(self):
+        def app_loop(gray, width, height):
+            """EditActivity.eternityImage, one pixel at a time."""
+            levels, errors = bytearray(), [0] * width
+            for index, value in enumerate(gray):
+                column = index % width
+                component = value + pixer_upload.java_div(errors[column] + 2, 4)
+                level = pixer_upload.java_div(component, 17)
+                remainder = component - level * 17
+                if remainder > 8:
+                    level, remainder = level + 1, remainder - 17
+                levels.append(min(15, max(0, level)))
+                errors[column] = remainder
+                if column > 0:
+                    errors[column - 1] += remainder
+                if column + 1 < width:
+                    errors[column + 1] += remainder * 2
+            return levels
+
+        noise = random.Random(1)
+        # The fifth pixel has the least and the greatest sum there is, -7 and 263.
+        for gray in (bytes([9, 12, 12, 12, 0, 0]), bytes([8, 4, 4, 4, 255, 0])):
+            self.assertEqual(pixer_upload.dither_16_levels(gray, 3, 2), app_loop(gray, 3, 2))
+        for values in (range(256), (0, 255), (0, 8, 9), (246, 247, 255), (0, 8, 247, 255)):
+            for width, height in ((1, 40), (2, 40), (61, 50)):
+                with self.subTest(values=values, width=width):
+                    gray = bytes(noise.choices(values, k=width * height))
+                    self.assertEqual(
+                        pixer_upload.dither_16_levels(gray, width, height), app_loop(gray, width, height)
+                    )
+
+    def test_rgb_to_gray_does_not_carry_into_the_next_pixel(self):
+        rgb = random.Random(2).randbytes(3 * 500)
+        rgb += bytes([255] * 6 + [0] * 6)
+        for rounded in (False, True):
+            expected = bytes(
+                (r * 19595 + g * 38469 + b * 7471 + 32768 * rounded) >> 16
+                for r, g, b in zip(rgb[0::3], rgb[1::3], rgb[2::3])
+            )
+            self.assertEqual(pixer_upload.rgb_to_gray(rgb, len(rgb) // 3, 1, rounded), expected)
 
     def test_neutral_gray_is_rgb_to_gray_of_a_gray_pixel(self):
         values = bytes(range(256))

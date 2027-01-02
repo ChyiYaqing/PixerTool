@@ -397,6 +397,20 @@ candidates are not applied.
   chip does not cut the supply, so the frame starts by itself. Verified on the
   frame 2026-12-22: `resetin 60` had it back on the LAN after 72 s, `reset`
   after 12 s.
+- **Upload speed.** On a clean link the Wi-Fi is not the limit: in the upload
+  traced, the frame's TCP window opened at 33 KB and filled, with nothing sent
+  twice (packet loss can still stall an upload for seconds). Four things in the
+  MCU cost time (measured on a 7.8" frame, 2027-01-02, one whole picture after 2 s of
+  silence: 3.2 s before, 2.2 s now). The `#file#` loop logged each 1024-byte
+  block on the 115200-baud UART with a polling driver (`0x20006886`), and slept
+  10 ms when its four buffers were in use (`0x2000689a`). The shared SPI routine
+  (`0x200123f8`) spends about 18,500 instructions on a block; the block writer
+  now has its own loop with 8,000 (`0x200097fa`). The shared one stays
+  as it was: the icon loader (`0x20008a64`) sends 3200 bytes, 128 at a time,
+  without looking at the controller's ready pin, and its FIFO holds 2048.
+  Whether it would overflow at the higher speed was not tested. And the Wi-Fi chip saved
+  power on the home network (`0x20006136`), which made a connection after a
+  second of silence wait 20 to 120 ms.
 - **Reading the panel's picture back.** Stock firmware contains a complete burst
   read of the IT8951's memory (`0x20009822`: address, count, buffer; commands
   `0x12` and `0x13`) that nothing calls. A network command for it would have to

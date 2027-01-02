@@ -378,17 +378,14 @@ def rgb_to_gray(rgb: bytes, width: int, height: int, rounded: bool = False) -> b
     expected = width * height * 3
     if len(rgb) != expected:
         raise ValueError(f"RGB buffer is {len(rgb)} bytes; expected {expected}")
-    bias = 32768 if rounded else 0
-    gray = bytearray(width * height)
-    for pixel in range(width * height):
-        source = pixel * 3
-        gray[pixel] = (
-            (rgb[source] * 19595)
-            + (rgb[source + 1] * 38469)
-            + (rgb[source + 2] * 7471)
-            + bias
-        ) >> 16
-    return bytes(gray)
+    # Each pixel gets 32 bits of one long integer, so a few long multiplications do them all.
+    count = width * height
+    total = int.from_bytes((32768).to_bytes(4, "little") * count, "little") if rounded else 0
+    for channel, weight in enumerate((19595, 38469, 7471)):
+        lanes = bytearray(4 * count)
+        lanes[0::4] = rgb[channel::3]
+        total += int.from_bytes(lanes, "little") * weight
+    return total.to_bytes(4 * count, "little")[2::4]
 
 
 def dither_16_levels(gray: bytes, width: int, height: int) -> bytearray:
@@ -396,25 +393,35 @@ def dither_16_levels(gray: bytes, width: int, height: int) -> bytearray:
     expected = width * height
     if len(gray) != expected:
         raise ValueError(f"gray buffer is {len(gray)} bytes; expected {expected}")
+    # A pixel's level and remainder depend only on its gray plus its share of the error,
+    # a sum from -7 to 263. The tables hold both for every sum, which is stored plus 7.
+    level_of, remainder_of = [], []
+    for component in range(-7, 264):
+        level = java_div(component, 17)
+        remainder = component - (level * 17)
+        if remainder > 8:
+            level += 1
+            remainder -= 17
+        level_of.append(min(15, max(0, level)))
+        remainder_of.append(remainder)
+    # The share is a quarter of: twice the left pixel's remainder, plus the remainders above
+    # and above right, plus 2. A remainder is -8 to 8 and is stored plus 8.
+    share = [java_div(total - 32 + 2, 4) + 7 for total in range(65)]
+    left = [2 * (remainder + 8) for remainder in remainder_of]
+    stored = [remainder + 8 for remainder in remainder_of]
     levels = bytearray(expected)
-    errors = [0] * width
-    for row in range(height):
-        row_offset = row * width
-        for column in range(width):
-            index = row_offset + column
-            component = gray[index] + java_div(errors[column] + 2, 4)
-            level = java_div(component, 17)
-            remainder = component - (level * 17)
-            if remainder > 8:
-                level += 1
-                remainder -= 17
-            level = min(15, max(0, level))
-            levels[index] = level
-            errors[column] = remainder
-            if column > 0:
-                errors[column - 1] += remainder
-            if column + 1 < width:
-                errors[column + 1] += remainder * 2
+    above = bytes([16]) * width
+    for start in range(0, expected, width):
+        component = 7  # no remainder
+        row = [
+            component := value + share[error + left[component]]
+            for value, error in zip(gray[start:start + width], above)
+        ]
+        levels[start:start + width] = map(level_of.__getitem__, row)
+        remainders = bytes(map(stored.__getitem__, row))
+        above = (
+            int.from_bytes(remainders, "little") + int.from_bytes(remainders[1:] + b"\x08", "little")
+        ).to_bytes(width, "little")
     return levels
 
 

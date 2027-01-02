@@ -23,9 +23,11 @@ SPEC.loader.exec_module(pixer_firmware)
 STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
 # sha256 of the patched images whose disassembly was reviewed, by slot.
 PATCHED_SHA256 = {
-    2: "0a7624ef07dde1043767ea7adb53e198beb1fcc1a9cb43cc86f3124d708e86ec",
-    3: "c0b11f8cb1096b5a34cb8c55ad182785eb078b3aa00f9419322dcb721e8b6bc7",
+    2: "36318fd00427058c288c162c200ea6d3ff0c005d7628ed1b563ee4b9c9fe0f1c",
+    3: "c49b634b2265012b4929659fa0ebbe3f1404ae9cd7b445ccc0012ba8bb447cec",
 }
+# The same entries without the stock image, which CI does not have.
+PATCHES_SHA256 = "9f26ccad43700e521319b69023b03278e724ff64d2cf641fb0b77593b3787c92"
 STOCK_VERSION = pixer_firmware.STOCK_VERSION.encode()
 
 
@@ -55,6 +57,10 @@ class PatchTests(unittest.TestCase):
             self.assertEqual(patched[offset : offset + len(raw)], raw)
         self.assertEqual(typing.get_type_hints(pixer_firmware.main)["return"], int)
 
+    def test_entries_are_the_reviewed_ones(self):
+        digest = hashlib.sha256(repr(pixer_firmware.PATCHES).encode()).hexdigest()
+        self.assertEqual(digest, PATCHES_SHA256)
+
     @unittest.skipUnless(STOCK_PATH.is_file(), "stock pixer.bin not present")
     def test_produces_the_reviewed_images(self):
         stock = STOCK_PATH.read_bytes()
@@ -63,7 +69,7 @@ class PatchTests(unittest.TestCase):
                 patched = pixer_firmware.patch(stock, slot)
                 self.assertEqual(hashlib.sha256(patched).hexdigest(), PATCHED_SHA256[slot])
                 changed = sum(a != b for a, b in zip(stock, patched))
-                self.assertEqual((len(patched), changed), (len(stock), 252))
+                self.assertEqual((len(patched), changed), (len(stock), 293))
 
 
 class RunningSlotTests(unittest.TestCase):
