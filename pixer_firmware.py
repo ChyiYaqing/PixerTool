@@ -263,6 +263,49 @@ PATCHES = (
     # 0x2000b87c: "STA_" of the STA_CONNECTED log string, unused since the patch
     # above, holds the address of wifiCfg.mode.
     (0x707C, "5354415f", "388a0320"),
+    # #file# data loop, 0x20006886: the "sl_Recv %d/%d" log after each 1024-byte
+    # block goes. The UART has 115200 baud and its driver polls, so it held up
+    # the receiving task. While all four block buffers are in use, the loop now
+    # looks again after 1 ms, not 10.
+    #   nop
+    #   nop
+    (0x2086, "11f01afa", "00bf00bf"),
+    #   movs   r0, #1              ; 0x2000689a
+    (0x209A, "0a20", "0120"),
+    # On getting an address, 0x20006136: the Wi-Fi chip stays awake (3, as stock
+    # sets while it connects), where stock went back to saving power. A connection
+    # after a second of silence took 20 to 120 ms; now it takes 2 to 8.
+    #   movs   r1, #3
+    (0x1936, "2946", "0321"),
+    # Block writer, 0x2000864c: a picture's block goes to the display controller
+    # through the loop below. The shared SPI routine (0x200123f8) keeps its variables
+    # in memory and takes twice the instructions. It stays as it is for the other
+    # callers: the icon loader sends 3200 bytes without looking at the controller's
+    # ready pin, which the block writer does before each block.
+    #   bl     0x200097fa
+    (0x3E4C, "0cf026fd", "01f0d5f8"),
+    # 0x200097fa, over the helper that starts a read of the controller's memory. Its
+    # one caller is that read, 0x20009822, which nothing calls and no longer works:
+    #   push   {r4, lr}            ; r0 SPI base, r1 block, r3 its bytes
+    #   add.w  r0, r0, #0x12c
+    #   lsrs   r3, r3, #1
+    #   ldrh.w r2, [r1], #2        ; 0x20009802: the next two bytes
+    #   ldr    r4, [r0, #4]        ; until the sender is empty
+    #   lsls   r4, r4, #30
+    #   bpl    0x20009806
+    #   str    r2, [r0, #12]
+    #   ldr    r4, [r0, #4]        ; until they are out
+    #   lsls   r4, r4, #31
+    #   beq    0x2000980e
+    #   ldr    r4, [r0, #16]
+    #   subs   r3, r3, #1
+    #   bne    0x20009802
+    #   pop    {r4, pc}
+    (
+        0x4FFA,
+        "0eb5adf80000000cadf804100422adf80200080cadf8060069461220fff7f9fd0ebd",
+        "10b500f596705b0831f8022b4468a407fcd5c2604468e407fcd00469013bf3d110bd",
+    ),
 )
 
 # The version string the mcuVersion command answers, at 0x2001ef4c: the boot
