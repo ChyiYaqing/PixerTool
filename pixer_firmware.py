@@ -284,27 +284,37 @@ PATCHES = (
     # ready pin, which the block writer does before each block.
     #   bl     0x200097fa
     (0x3E4C, "0cf026fd", "01f0d5f8"),
-    # 0x200097fa, over the helper that starts a read of the controller's memory. Its
-    # one caller is that read, 0x20009822, which nothing calls and no longer works:
-    #   push   {r4, lr}            ; r0 SPI base, r1 block, r3 its bytes
-    #   add.w  r0, r0, #0x12c
-    #   lsrs   r3, r3, #1
-    #   ldrh.w r2, [r1], #2        ; 0x20009802: the next two bytes
-    #   ldr    r4, [r0, #4]        ; until the sender is empty
-    #   lsls   r4, r4, #30
-    #   bpl    0x20009806
-    #   str    r2, [r0, #12]
-    #   ldr    r4, [r0, #4]        ; until they are out
-    #   lsls   r4, r4, #31
-    #   beq    0x2000980e
-    #   ldr    r4, [r0, #16]
-    #   subs   r3, r3, #1
-    #   bne    0x20009802
-    #   pop    {r4, pc}
+    # 0x200097fa, over the helper that starts a read of the controller's memory and
+    # the start of that read, 0x20009822, which nothing calls and no longer works.
+    # Every task here has the same priority, so none runs until the one before it
+    # waits. This loop kept the processor for a whole block while the next one lay
+    # in the Wi-Fi chip; now it lets the receive task in every 32 words:
+    #   push   {r4, r5, r6, lr}    ; r0 SPI base, r1 block, r3 its bytes
+    #   add.w  r4, r0, #0x12c
+    #   mov    r5, r1
+    #   lsrs   r6, r3, #1
+    #   ldrh.w r2, [r5], #2        ; 0x20009804: the next two bytes
+    #   ldr    r0, [r4, #4]        ; until the sender is empty
+    #   lsls   r0, r0, #30
+    #   bpl    0x20009808
+    #   str    r2, [r4, #12]
+    #   ldr    r0, [r4, #4]        ; until they are out
+    #   lsls   r0, r0, #31
+    #   beq    0x20009810
+    #   ldr    r0, [r4, #16]
+    #   subs   r6, r6, #1
+    #   lsls   r0, r6, #27         ; 32 words sent?
+    #   bne    0x20009804
+    #   bl     0x200131a8          ; Task_yield
+    #   cmp    r6, #0
+    #   bne    0x20009804
+    #   pop    {r4, r5, r6, pc}
     (
         0x4FFA,
-        "0eb5adf80000000cadf804100422adf80200080cadf8060069461220fff7f9fd0ebd",
-        "10b500f596705b0831f8022b4468a407fcd5c2604468e407fcd00469013bf3d110bd",
+        "0eb5adf80000000cadf804100422adf80200080cadf80600"
+        "69461220fff7f9fd0ebd1320fff7b5bd38b515460c46",
+        "70b500f596740d465e0835f8022b60688007fcd5e2606068"
+        "c007fcd02069761ef006f2d109f0c3fc002eeed170bd",
     ),
 )
 

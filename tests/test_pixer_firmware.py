@@ -23,11 +23,11 @@ SPEC.loader.exec_module(pixer_firmware)
 STOCK_PATH = ROOT / "reverse" / "apktool" / "res" / "raw" / "pixer.bin"
 # sha256 of the patched images whose disassembly was reviewed, by slot.
 PATCHED_SHA256 = {
-    2: "36318fd00427058c288c162c200ea6d3ff0c005d7628ed1b563ee4b9c9fe0f1c",
-    3: "c49b634b2265012b4929659fa0ebbe3f1404ae9cd7b445ccc0012ba8bb447cec",
+    2: "18f5c0ff6588304a9d925c259a1597bb0d13454b0e03dcd6b2838c626c07c156",
+    3: "7f0b7c7a15030d747d0287faf6a738abbeb59119d83ddb2c0b0b942647ba3f33",
 }
 # The same entries without the stock image, which CI does not have.
-PATCHES_SHA256 = "9f26ccad43700e521319b69023b03278e724ff64d2cf641fb0b77593b3787c92"
+PATCHES_SHA256 = "d250b4868a1b559bc8603fa4153517e6e21a3c1d2bcdb1a81a4672262067b640"
 STOCK_VERSION = pixer_firmware.STOCK_VERSION.encode()
 
 
@@ -69,7 +69,7 @@ class PatchTests(unittest.TestCase):
                 patched = pixer_firmware.patch(stock, slot)
                 self.assertEqual(hashlib.sha256(patched).hexdigest(), PATCHED_SHA256[slot])
                 changed = sum(a != b for a, b in zip(stock, patched))
-                self.assertEqual((len(patched), changed), (len(stock), 293))
+                self.assertEqual((len(patched), changed), (len(stock), 307))
 
 
 class RunningSlotTests(unittest.TestCase):
