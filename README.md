@@ -98,7 +98,7 @@ Stock firmware fills the whole panel white and flashes on every upload. `pixer_f
 - report a restart, or an upload from another computer, so that the SDK sends the whole picture again
 - sleep for a set time
 
-On a 7.8-inch frame, a clock tick of 36 KB takes about 0.1 seconds to send and then refreshes; ticks sent without a pause take 0.7 seconds each. A whole picture takes about two seconds to send. The patched frame keeps its display controller powered and its Wi-Fi awake, so leave it on USB power.
+On a 7.8-inch frame, a clock tick of 36 KB takes about 0.1 seconds to send and then refreshes; ticks sent without a pause take 0.7 seconds each. A whole picture takes about 1.4 seconds to send. The patched frame keeps its display controller powered and its Wi-Fi awake, so leave it on USB power.
 
 The patch applies only to `pixer.bin` from version 3.06.2 of the Pixer! app. The file is not in this repository. Extract it from the APK, and charge the frame to at least 30%:
 

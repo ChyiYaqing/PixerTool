@@ -399,13 +399,20 @@ candidates are not applied.
   after 12 s.
 - **Upload speed.** On a clean link the Wi-Fi is not the limit: in the upload
   traced, the frame's TCP window opened at 33 KB and filled, with nothing sent
-  twice (packet loss can still stall an upload for seconds). Four things in the
+  twice (packet loss can still stall an upload for seconds). Five things in the
   MCU cost time (measured on a 7.8" frame, 2027-01-02, one whole picture after 2 s of
-  silence: 3.2 s before, 2.2 s now). The `#file#` loop logged each 1024-byte
+  silence: 3.2 s before, 1.4 s now). The `#file#` loop logged each 1024-byte
   block on the 115200-baud UART with a polling driver (`0x20006886`), and slept
   10 ms when its four buffers were in use (`0x2000689a`). The shared SPI routine
   (`0x200123f8`) spends about 18,500 instructions on a block; the block writer
-  now has its own loop with 8,000 (`0x200097fa`). The shared one stays
+  now has its own loop with 8,000 (`0x200097fa`). That loop also yields every 32
+  words: all tasks have priority 1, so the receive task used to wait for each
+  block to be written before it could ask the Wi-Fi chip for the next (2.2 s
+  before the yield). Raising the receive task's priority gained 0.05 s more but
+  lets it interrupt code that relies on not being interrupted, such as the
+  busy word (`0x2001ab8c`) and the power-off check (`0x2000b712`). Receiving
+  without writing takes 1.6 s in 1024-byte pieces and 1.15 s in 2048-byte
+  ones, which is about what the Wi-Fi chip delivers. The shared one stays
   as it was: the icon loader (`0x20008a64`) sends 3200 bytes, 128 at a time,
   without looking at the controller's ready pin, and its FIFO holds 2048.
   Whether it would overflow at the higher speed was not tested. And the Wi-Fi chip saved
