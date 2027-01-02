@@ -647,7 +647,14 @@ def _hash_noise(ix: int, iy: int, seed: int) -> float:
 
 def _value_noise_grid(size: int, freq: int, seed: int) -> list[float]:
     """Deterministic smooth 2D value noise evaluated on a size x size grid."""
+    # Each lattice corner is shared by many pixels. Hash it once, then interpolate.
     step = freq / float(size)
+    lattice_n = freq + 2
+    lattice = [0.0] * (lattice_n * lattice_n)
+    for iy in range(lattice_n):
+        row = iy * lattice_n
+        for ix in range(lattice_n):
+            lattice[row + ix] = _hash_noise(ix, iy, seed)
     grid = [0.0] * (size * size)
     for y in range(size):
         fy = y * step
@@ -655,15 +662,17 @@ def _value_noise_grid(size: int, freq: int, seed: int) -> list[float]:
         ty = fy - iy
         sy = ty * ty * (3.0 - 2.0 * ty)
         row_off = y * size
+        lat0 = iy * lattice_n
+        lat1 = lat0 + lattice_n
         for x in range(size):
             fx = x * step
             ix = int(fx)
             tx = fx - ix
             sx = tx * tx * (3.0 - 2.0 * tx)
-            v00 = _hash_noise(ix, iy, seed)
-            v10 = _hash_noise(ix + 1, iy, seed)
-            v01 = _hash_noise(ix, iy + 1, seed)
-            v11 = _hash_noise(ix + 1, iy + 1, seed)
+            v00 = lattice[lat0 + ix]
+            v10 = lattice[lat0 + ix + 1]
+            v01 = lattice[lat1 + ix]
+            v11 = lattice[lat1 + ix + 1]
             top = v00 + (v10 - v00) * sx
             bot = v01 + (v11 - v01) * sx
             grid[row_off + x] = top + (bot - top) * sy
@@ -672,11 +681,18 @@ def _value_noise_grid(size: int, freq: int, seed: int) -> list[float]:
 
 @functools.lru_cache(maxsize=6)
 def _lunar_albedo_map(radius: int) -> bytes:
-    """Precompute near-side lunar surface albedo (0..255) at diameter = 2 * radius.
+    """Near-side lunar surface albedo (0..255) at diameter = 2 * radius.
 
-    Computed at half resolution for large moons (with smooth bilinear upscale) so cold
-    startup stays well under 0.25s while preserving organic maria, ray craters, and grain.
+    The map depends only on radius. The two radii this app draws are stored beside
+    the code, so a fresh Hub worker does not rebuild the same pixels every minute.
+    Other radii are computed at half resolution for large moons, then upscaled.
     """
+    stored = Path(__file__).resolve().parent / f"moon-albedo-{radius}.png"
+    if stored.is_file():
+        with Image.open(stored) as image:
+            gray = image.convert("L")
+            if gray.size == (radius * 2, radius * 2):
+                return gray.tobytes()
     full_dim = radius * 2
     work_dim = radius if radius >= 120 else full_dim
     half = work_dim * 0.5
